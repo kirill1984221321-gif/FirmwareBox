@@ -4,7 +4,7 @@ set -e
 apk add -q build-base clang lld llvm python3 py3-setuptools ninja pkgconf glib-dev bash flex bison git curl xz qemu-arm
 S=/sys32
 mkdir -p $S/etc/apk && cp -r /etc/apk/keys /etc/apk/repositories $S/etc/apk/
-apk -q --root $S --arch armv7 --initdb --no-scripts --keys-dir /etc/apk/keys add musl-dev linux-headers gcc glib-dev glib-static zlib-dev zlib-static pcre2-static gettext-static
+apk -q --root $S --arch armv7 --initdb --no-scripts --update-cache --repositories-file /etc/apk/repositories --keys-dir /usr/share/apk/keys/armv7 add musl-dev linux-headers gcc glib-dev glib-static zlib-dev zlib-static pcre2-static gettext-static
 OUT=$PWD/out32/jniLibs/armeabi-v7a; mkdir -p $OUT
 curl -sSfL https://download.qemu.org/qemu-9.2.4.tar.xz | tar xJ -C /tmp
 cd /tmp/qemu-9.2.4
