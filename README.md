@@ -7,3 +7,4 @@ UML backend (used when the firmware is a .tar.gz rootfs or .ext4 image): prebuil
 https://github.com/zalexdev/linux-um-arm64 (kernel GPLv2, passt GPL-2.0+/BSD), pinned in ci/uml.sh.
 
 32-bit (armeabi-v7a): QEMU only, guest RAM capped at 512 MB. UML is arm64 only.
+32-bit engine is QEMU 9.2.4: 10.x dropped 64-bit guests on 32-bit hosts.
