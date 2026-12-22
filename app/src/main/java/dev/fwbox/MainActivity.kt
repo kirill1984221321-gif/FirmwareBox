@@ -68,7 +68,7 @@ object Vm {
                 val cmd = mutableListOf(so("umnet"), "--passt", so("passt"), "--dns", "1.1.1.1", "--", so("uml"),
                     "mem=${mem}M", "ubd0=${disk.path}", "initrd=${File(files, "uml/initrd").path}", "rdinit=/init",
                     "stub_exe=${so("stub")}", "panic=-1", "con=null", "con0=fd:0,fd:1", "fwshare=${shared.path}")
-                if (!image) cmd += "ubd1r=${rootfs.path}"
+                if (!image) cmd += "fwtar=${rootfs.path}"
                 launch(ProcessBuilder(cmd).apply { environment()["TMPDIR"] = tmp.path; environment()["HOME"] = tmp.path })
             }.onFailure { disk.takeIf { !image }?.delete(); add("Start failed: ${it.message}") }
             busy = false

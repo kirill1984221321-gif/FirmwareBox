@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 apt-get install -y -q busybox-static cpio >/dev/null
-O=$PWD/out; L=$O/jniLibs/arm64-v8a; A=$O/assets; mkdir -p $L $A/uml $A/alpine /tmp/u /tmp/ui/{bin,proc,sys,dev,n}
+O=$PWD/out; L=$O/jniLibs/arm64-v8a; A=$O/assets; mkdir -p $L $A/uml $A/alpine /tmp/u /tmp/ui/{bin,proc,sys,dev,n,h}
 U=https://github.com/zalexdev/linux-um-arm64/releases/download/prebuilt-20260816
 for f in linux stub_exe umnet passt SHA256SUMS; do curl -sSfL $U/$f -o /tmp/u/$f; done
 (cd /tmp/u && sha256sum -c --ignore-missing SHA256SUMS)
@@ -19,8 +19,9 @@ cat >/tmp/ui/init <<'X'
 /bin/busybox --install -s /bin
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
 mount /dev/ubda /n
-if [ -b /dev/ubdb ] && [ ! -f /n/.fwbox ]; then
-  echo "Unpacking rootfs..."; tar xzf /dev/ubdb -C /n; [ -e /n/bin/sh ] && touch /n/.fwbox
+if [ -n "$fwtar" ] && [ ! -f /n/.fwbox ]; then
+  echo "Unpacking rootfs..."; mount -t hostfs -o "${fwtar%/*}" none /h
+  tar xzf "/h/${fwtar##*/}" -C /n; echo "Unpacked, code $?"; [ -e /n/bin/sh ] && touch /n/.fwbox
 fi
 for i in /sys/class/net/*; do i=${i##*/}; [ $i = lo ] && continue; ip link set $i up; udhcpc -i $i -q -n -s /udhcpc.sh; done
 mkdir -p /n/etc /n/proc /n/sys /n/dev /n/shared
@@ -36,5 +37,5 @@ chmod +x /tmp/ui/init /tmp/ui/udhcpc.sh $L/*.so
 # smoke test
 sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
 cp /tmp/blank /tmp/disk; mkdir -p /tmp/share /tmp/t; echo hi >/tmp/share/a.txt
-(sleep 60; echo 'ls /shared; poweroff -f') | TMPDIR=/tmp/t HOME=/tmp/t timeout 150 $L/libumnet.so --passt $L/libpasst.so --dns 1.1.1.1 -- $L/libuml.so mem=512M ubd0=/tmp/disk ubd1r=$A/alpine/rootfs.tgz initrd=$A/uml/initrd rdinit=/init stub_exe=$L/libstub.so panic=-1 con=null con0=fd:0,fd:1 fwshare=/tmp/share 2>&1 | tee /tmp/uml.log || true
+(sleep 60; echo 'ls /shared; poweroff -f') | TMPDIR=/tmp/t HOME=/tmp/t timeout 250 $L/libumnet.so --passt $L/libpasst.so --dns 1.1.1.1 -- $L/libuml.so mem=512M ubd0=/tmp/disk fwtar=$A/alpine/rootfs.tgz initrd=$A/uml/initrd rdinit=/init stub_exe=$L/libstub.so panic=-1 con=null con0=fd:0,fd:1 fwshare=/tmp/share 2>&1 | tee /tmp/uml.log || true
 grep -q FWBOX-UML-READY /tmp/uml.log && grep -q FWBOX-NET-OK /tmp/uml.log
