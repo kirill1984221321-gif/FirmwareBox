@@ -16,7 +16,7 @@ jobs:
       - run: |
           set -o pipefail
           sudo bash ci/uml.sh 2>&1 | tee u.log || {
-            msg=$(tail -30 u.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
+            msg=$(tr -cd '\11\12\40-\176' <u.log | grep -v '^$' | tail -30 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: engine, path: out }
   build:
