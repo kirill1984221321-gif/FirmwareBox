@@ -23,11 +23,11 @@ if [ -n "$fwtar" ] && [ ! -f /n/.fwbox ]; then
   echo "Unpacking rootfs..."; mount -t hostfs -o "${fwtar%/*}" none /h
   tar xzf "/h/${fwtar##*/}" -C /n; echo "Unpacked, code $?"; [ -e /n/bin/sh ] && touch /n/.fwbox
 fi
-for i in /sys/class/net/*; do i=${i##*/}; [ $i = lo ] && continue; ip link set $i up; udhcpc -i $i -q -n -s /udhcpc.sh; done
+for i in /sys/class/net/*; do i=${i##*/}; case $i in vec*|eth*) ;; *) continue;; esac; ip link set $i up; udhcpc -i $i -q -n -s /udhcpc.sh; done
 mkdir -p /n/etc /n/proc /n/sys /n/dev /n/shared
 rm -f /n/etc/resolv.conf; echo "nameserver 1.1.1.1" >/n/etc/resolv.conf
 [ -n "$fwshare" ] && mount -t hostfs -o "$fwshare" none /n/shared
-wget -q -O /dev/null http://dl-cdn.alpinelinux.org/alpine/ && echo FWBOX-NET-OK
+chroot /n wget -q -O /dev/null http://dl-cdn.alpinelinux.org/alpine/ && echo FWBOX-NET-OK
 for d in proc sys dev; do mount -o move /$d /n/$d; done
 echo FWBOX-UML-READY
 exec switch_root /n /bin/sh -l
