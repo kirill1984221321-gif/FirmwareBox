@@ -27,11 +27,9 @@ jobs:
         id: c
         with: { path: out32, key: "engine32-${{ hashFiles('ci/engine32.sh') }}" }
       - if: steps.c.outputs.cache-hit != 'true'
-        uses: docker/setup-qemu-action@v3
-      - if: steps.c.outputs.cache-hit != 'true'
         run: |
           set -o pipefail
-          docker run --rm --platform linux/arm/v7 -v "$PWD:/w" -w /w alpine:3.22 sh ci/engine32.sh 2>&1 | tee e.log || {
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh ci/engine32.sh 2>&1 | tee e.log || {
             msg=$(tail -30 e.log | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: engine32, path: out32 }
