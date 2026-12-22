@@ -37,6 +37,8 @@ object Vm {
     fun add(s: String) { log = (log + s + "\n").takeLast(12000) }
 
     fun start(qemu: File, fw: File, shared: File, mem: Int) {
+        val rootfs = fw.listFiles().orEmpty().firstOrNull { f -> listOf(".tar.gz", ".tgz", ".ext4").any { f.name.endsWith(it) } && f.name != "disk.ext4" }
+        if (rootfs != null) return uml(qemu.parentFile!!, fw, rootfs, shared, mem)
         if (!qemu.exists()) return add("No QEMU engine in this build (see README)")
         val files = fw.walk().filter { it.isFile }.toList()
         val kernel = files.firstOrNull { it.name in setOf("kernel", "Image", "kernel-ranchu", "zImage") }
@@ -50,7 +52,44 @@ object Vm {
                 "-device", "virtio-blk-device,drive=d$i") }
         cmd += listOf("-drive", "if=none,format=raw,readonly=on,file=fat:${shared.path},id=sh",
             "-device", "virtio-blk-device,drive=sh")
-        runCatching { ProcessBuilder(cmd).redirectErrorStream(true).start() }
+        launch(ProcessBuilder(cmd))
+    }
+
+    private fun uml(lib: File, fw: File, rootfs: File, shared: File, mem: Int) {
+        val files = fw.parentFile!!.parentFile!!
+        val tmp = File(files, "tmp").apply { mkdirs() }
+        val image = rootfs.name.endsWith(".ext4")
+        val disk = if (image) rootfs else File(fw, "disk.ext4")
+        busy = true
+        thread {
+            runCatching {
+                if (!disk.exists()) { add("Creating 2 GB disk…"); inflate(File(files, "uml/blank"), disk) }
+                fun so(n: String) = File(lib, "lib$n.so").path
+                val cmd = mutableListOf(so("umnet"), "--passt", so("passt"), "--dns", "1.1.1.1", "--", so("uml"),
+                    "mem=${mem}M", "ubd0=${disk.path}", "initrd=${File(files, "uml/initrd").path}", "rdinit=/init",
+                    "stub_exe=${so("stub")}", "panic=-1", "con=null", "con0=fd:0,fd:1", "fwshare=${shared.path}")
+                if (!image) cmd += "ubd1r=${rootfs.path}"
+                launch(ProcessBuilder(cmd).apply { environment()["TMPDIR"] = tmp.path; environment()["HOME"] = tmp.path })
+            }.onFailure { disk.takeIf { !image }?.delete(); add("Start failed: ${it.message}") }
+            busy = false
+        }
+    }
+
+    // gunzip into a sparse file: zero blocks are skipped, not written
+    private fun inflate(src: File, dst: File) {
+        val part = File(dst.path + ".part"); val b = ByteArray(65536)
+        java.util.zip.GZIPInputStream(src.inputStream()).use { i -> java.io.RandomAccessFile(part, "rw").use { o ->
+            var size = 0L
+            while (true) { val n = i.read(b); if (n < 0) break
+                if ((0 until n).any { b[it] != 0.toByte() }) { o.seek(size); o.write(b, 0, n) }
+                size += n }
+            o.setLength(size)
+        } }
+        check(part.renameTo(dst))
+    }
+
+    private fun launch(builder: ProcessBuilder) {
+        runCatching { builder.redirectErrorStream(true).start() }
             .onSuccess { p -> process = p; thread {
                 runCatching {
                     // read chunks, so a shell prompt without a newline still shows
@@ -61,11 +100,15 @@ object Vm {
                 add("Exited: ${p.waitFor()}"); if (process == p) process = null } }
             .onFailure { add("Start failed: ${it.message}") }
     }
-    fun send(line: String) = thread {
-        runCatching { process?.outputStream?.apply { write("$line\n".toByteArray()); flush() } }
+    fun send(line: String) = process.let { p -> thread {
+        runCatching { p?.outputStream?.apply { write("$line\n".toByteArray()); flush() } }
             .onFailure { add("Send failed: ${it.message}") }
+    } }
+    fun stop() {
+        val p = process ?: return
+        send("sync; poweroff -f")
+        thread { if (!p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)) p.destroy() }
     }
-    fun stop() { process?.destroy(); process = null }
 }
 
 class MainActivity : ComponentActivity() {
@@ -95,12 +138,13 @@ class MainActivity : ComponentActivity() {
         val root = remember { File(filesDir, "fw").apply { mkdirs() } }
         val shared = remember { getExternalFilesDir("shared")!! }
         remember {
-            val names = assets.list("test").orEmpty()
-            if (names.isNotEmpty()) {
-                val dir = File(root, "test-linux").apply { mkdirs() }
-                names.forEach { n -> assets.open("test/$n").use { i -> File(dir, n).outputStream().use { i.copyTo(it) } } }
-                if (prefs.getString("fw", null) == null) prefs.edit().putString("fw", dir.name).apply()
-            }
+            listOf("alpine" to File(root, "alpine-uml"), "test" to File(root, "test-linux"), "uml" to File(filesDir, "uml"))
+                .forEach { (asset, dir) ->
+                    val names = assets.list(asset).orEmpty()
+                    if (names.isNotEmpty()) dir.mkdirs()
+                    names.forEach { n -> assets.open("$asset/$n").use { i -> File(dir, n).outputStream().use { i.copyTo(it) } } }
+                }
+            if (prefs.getString("fw", null) == null && File(root, "alpine-uml").exists()) prefs.edit().putString("fw", "alpine-uml").apply()
         }
         var tab by remember { mutableIntStateOf(0) }
         var fw by remember { mutableStateOf(prefs.getString("fw", null)) }

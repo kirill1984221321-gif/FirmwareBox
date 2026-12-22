@@ -13,6 +13,10 @@ jobs:
           set -o pipefail
           docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh ci/engine.sh 2>&1 | tee e.log || {
             msg=$(tail -30 e.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
+      - run: |
+          set -o pipefail
+          sudo bash ci/uml.sh 2>&1 | tee u.log || {
+            msg=$(tail -30 u.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: engine, path: out }
   build:
