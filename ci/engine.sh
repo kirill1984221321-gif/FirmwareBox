@@ -29,5 +29,5 @@ chmod +x $R/init
 cp /boot/vmlinuz-virt $OUT/assets/test/kernel
 # smoke test with the same flags the app uses
 mkdir -p /tmp/sh; echo hi >/tmp/sh/a.txt
-(sleep 60; echo 'ls /shared; poweroff -f') | timeout 200 $OUT/jniLibs/arm64-v8a/libqemu.so -M virt -cpu cortex-a57 -m 512 -nographic -nic none -monitor none -serial stdio -kernel $OUT/assets/test/kernel -initrd $OUT/assets/test/ramdisk.img -append console=ttyAMA0 -drive if=none,format=raw,readonly=on,file=fat:/tmp/sh,id=sh -device virtio-blk-device,drive=sh 2>&1 | tee /tmp/boot.log
+(sleep 60; echo 'ls /shared; poweroff -f') | timeout 200 $OUT/jniLibs/arm64-v8a/libqemu.so -M virt -cpu cortex-a57 -accel tcg,thread=multi,tb-size=256 -smp 4 -m 512 -nographic -nic none -monitor none -serial stdio -kernel $OUT/assets/test/kernel -initrd $OUT/assets/test/ramdisk.img -append "console=ttyAMA0 quiet loglevel=3" -drive if=none,format=raw,readonly=on,file=fat:/tmp/sh,id=sh -device virtio-blk-device,drive=sh 2>&1 | tee /tmp/boot.log
 grep -q FWBOX-READY /tmp/boot.log && grep -q a.txt /tmp/boot.log

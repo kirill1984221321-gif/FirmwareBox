@@ -45,9 +45,10 @@ object Vm {
         val kernel = files.firstOrNull { it.name in setOf("kernel", "Image", "kernel-ranchu", "zImage") }
             ?: return add("No kernel found. A disk image alone cannot boot.")
         val cmd = mutableListOf(qemu.path, "-M", "virt", "-cpu", "cortex-a57", "-m", "${if (android.os.Process.is64Bit()) mem else minOf(mem, 512)}",
-            "-accel", if (android.os.Process.is64Bit()) "tcg" else "tcg,tb-size=64",
+            "-accel", if (android.os.Process.is64Bit()) "tcg,thread=multi,tb-size=256" else "tcg,tb-size=64",
+            "-smp", if (android.os.Process.is64Bit()) "${Runtime.getRuntime().availableProcessors().coerceIn(1, 4)}" else "1",
             "-nographic", "-nic", "none", "-monitor", "none", "-serial", "stdio", "-kernel", kernel.path,
-            "-append", "console=ttyAMA0")
+            "-append", "console=ttyAMA0 quiet loglevel=3")
         files.firstOrNull { it.name.startsWith("ramdisk") }?.let { cmd += listOf("-initrd", it.path) }
         files.filter { it.extension == "img" && !it.name.startsWith("ramdisk") && !it.name.startsWith("boot") }
             .forEachIndexed { i, f -> cmd += listOf("-drive", "if=none,format=raw,file=${f.path},id=d$i",
