@@ -38,12 +38,14 @@ object Vm {
 
     fun start(qemu: File, fw: File, shared: File, mem: Int) {
         val rootfs = fw.listFiles().orEmpty().firstOrNull { f -> listOf(".tar.gz", ".tgz", ".ext4").any { f.name.endsWith(it) } && f.name != "disk.ext4" }
+        if (rootfs != null && !File(qemu.parentFile, "libuml.so").exists()) return add("UML is 64-bit only. Choose test-linux.")
         if (rootfs != null) return uml(qemu.parentFile!!, fw, rootfs, shared, mem)
         if (!qemu.exists()) return add("No QEMU engine in this build (see README)")
         val files = fw.walk().filter { it.isFile }.toList()
         val kernel = files.firstOrNull { it.name in setOf("kernel", "Image", "kernel-ranchu", "zImage") }
             ?: return add("No kernel found. A disk image alone cannot boot.")
-        val cmd = mutableListOf(qemu.path, "-M", "virt", "-cpu", "cortex-a57", "-m", "$mem",
+        val cmd = mutableListOf(qemu.path, "-M", "virt", "-cpu", "cortex-a57", "-m", "${if (android.os.Process.is64Bit()) mem else minOf(mem, 512)}",
+            "-accel", if (android.os.Process.is64Bit()) "tcg" else "tcg,tb-size=64",
             "-nographic", "-nic", "none", "-monitor", "none", "-serial", "stdio", "-kernel", kernel.path,
             "-append", "console=ttyAMA0")
         files.firstOrNull { it.name.startsWith("ramdisk") }?.let { cmd += listOf("-initrd", it.path) }
@@ -138,13 +140,14 @@ class MainActivity : ComponentActivity() {
         val root = remember { File(filesDir, "fw").apply { mkdirs() } }
         val shared = remember { getExternalFilesDir("shared")!! }
         remember {
-            listOf("alpine" to File(root, "alpine-uml"), "test" to File(root, "test-linux"), "uml" to File(filesDir, "uml"))
+            val uml = File(applicationInfo.nativeLibraryDir, "libuml.so").exists()
+            (listOf("test" to File(root, "test-linux")) + if (uml) listOf("alpine" to File(root, "alpine-uml"), "uml" to File(filesDir, "uml")) else emptyList())
                 .forEach { (asset, dir) ->
                     val names = assets.list(asset).orEmpty()
                     if (names.isNotEmpty()) dir.mkdirs()
                     names.forEach { n -> assets.open("$asset/$n").use { i -> File(dir, n).outputStream().use { i.copyTo(it) } } }
                 }
-            if (prefs.getString("fw", null) == null && File(root, "alpine-uml").exists()) prefs.edit().putString("fw", "alpine-uml").apply()
+            if (prefs.getString("fw", null) == null) prefs.edit().putString("fw", if (uml) "alpine-uml" else "test-linux").apply()
         }
         var tab by remember { mutableIntStateOf(0) }
         var fw by remember { mutableStateOf(prefs.getString("fw", null)) }
