@@ -58,6 +58,9 @@ object Vm {
         launch(ProcessBuilder(cmd))
     }
 
+    private var noSeccomp = false
+    private var retry: (() -> Unit)? = null
+
     private fun uml(lib: File, fw: File, rootfs: File, shared: File, mem: Int) {
         val files = fw.parentFile!!.parentFile!!
         val tmp = File(files, "tmp").apply { mkdirs() }
@@ -72,6 +75,8 @@ object Vm {
                     "mem=${mem}M", "ubd0=${disk.path}", "initrd=${File(files, "uml/initrd").path}", "rdinit=/init",
                     "stub_exe=${so("stub")}", "panic=-1", "con=null", "con0=fd:0,fd:1", "fwshare=${shared.path}")
                 if (!image) cmd += "fwtar=${rootfs.path}"
+                if (noSeccomp) cmd += "seccomp=off"
+                retry = if (noSeccomp) null else ({ noSeccomp = true; uml(lib, fw, rootfs, shared, mem) })
                 launch(ProcessBuilder(cmd).apply { environment()["TMPDIR"] = tmp.path; environment()["HOME"] = tmp.path })
             }.onFailure { disk.takeIf { !image }?.delete(); add("Start failed: ${it.message}") }
             busy = false
@@ -100,7 +105,10 @@ object Vm {
                     while (true) { val n = r.read(b); if (n < 0) break
                         log = (log + String(b, 0, n).replace(Regex("\u001B\\[[0-9;?]*[A-Za-z]|\r"), "")).takeLast(12000) }
                 }
-                add("Exited: ${p.waitFor()}"); if (process == p) process = null } }
+                val code = p.waitFor(); add("Exited: $code")
+                if (process == p) { process = null
+                    val again = retry; retry = null
+                    if (code == 159 && again != null) { add("Blocked by Android seccomp, retrying with ptrace…"); again() } } } }
             .onFailure { add("Start failed: ${it.message}") }
     }
     fun send(line: String) = process.let { p -> thread {
