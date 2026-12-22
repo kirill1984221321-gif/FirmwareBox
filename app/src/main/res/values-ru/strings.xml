@@ -1,0 +1,18 @@
+<resources>
+<string name="device">Устройство</string>
+<string name="logs">Журнал</string>
+<string name="themes">Темы</string>
+<string name="settings">Настройки</string>
+<string name="import">Импорт прошивки</string>
+<string name="start">Включить</string>
+<string name="stop">Выключить</string>
+<string name="volup">Громче</string>
+<string name="voldown">Тише</string>
+<string name="share">Добавить в общую папку</string>
+<string name="working">Импорт…</string>
+<string name="nofw">Импортируйте файл прошивки</string>
+<string name="memory">Память гостя (МБ)</string>
+<string name="language">Язык приложения</string>
+<string name="save">Сохранить тему</string>
+<string name="name">Название темы</string>
+</resources>

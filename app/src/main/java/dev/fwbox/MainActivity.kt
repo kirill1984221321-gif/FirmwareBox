@@ -1,0 +1,173 @@
+package dev.fwbox
+import android.content.Intent
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource as str
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.io.File
+import kotlin.concurrent.thread
+
+data class Skin(val name: String, val hue: Float = 220f, val light: Float = .25f,
+                val bezel: Float = 10f, val corner: Float = 28f, val pill: Boolean = true)
+
+// Process-wide, so the guest and its log survive activity recreation (language change)
+object Vm {
+    var process by mutableStateOf<Process?>(null)
+    var log by mutableStateOf("")
+    var busy by mutableStateOf(false)
+    fun add(s: String) { log = (log + s + "\n").takeLast(12000) }
+
+    fun start(qemu: File, fw: File, shared: File, mem: Int) {
+        if (!qemu.exists()) return add("No QEMU engine in this build (see README)")
+        val files = fw.walk().filter { it.isFile }.toList()
+        val kernel = files.firstOrNull { it.name in setOf("kernel", "Image", "kernel-ranchu", "zImage") }
+            ?: return add("No kernel found. A disk image alone cannot boot.")
+        val cmd = mutableListOf(qemu.path, "-M", "virt", "-cpu", "cortex-a57", "-m", "$mem",
+            "-nographic", "-monitor", "none", "-serial", "stdio", "-kernel", kernel.path,
+            "-append", "console=ttyAMA0")
+        files.firstOrNull { it.name.startsWith("ramdisk") }?.let { cmd += listOf("-initrd", it.path) }
+        files.filter { it.extension == "img" && !it.name.startsWith("ramdisk") && !it.name.startsWith("boot") }
+            .forEachIndexed { i, f -> cmd += listOf("-drive", "if=none,format=raw,file=${f.path},id=d$i",
+                "-device", "virtio-blk-device,drive=d$i") }
+        cmd += listOf("-drive", "if=none,format=raw,readonly=on,file=fat:${shared.path},id=sh",
+            "-device", "virtio-blk-device,drive=sh")
+        runCatching { ProcessBuilder(cmd).redirectErrorStream(true).start() }
+            .onSuccess { p -> process = p; thread {
+                runCatching { p.inputStream.bufferedReader().forEachLine(::add) }
+                add("Exited: ${p.waitFor()}"); if (process == p) process = null } }
+            .onFailure { add("Start failed: ${it.message}") }
+    }
+    fun stop() { process?.destroy(); process = null }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b); enableEdgeToEdge()
+        setContent {
+            val dark = isSystemInDarkTheme()
+            val colors = if (android.os.Build.VERSION.SDK_INT >= 31) {
+                if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
+            } else if (dark) darkColorScheme() else lightColorScheme()
+            MaterialTheme(colors) { App() }
+        }
+    }
+
+    private fun name(u: Uri) = contentResolver.query(u, null, null, null, null)?.use {
+        it.moveToFirst(); it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
+    }?.let { File(it).name } ?: "file"
+
+    private fun copy(u: Uri, dir: File): File {
+        dir.mkdirs()
+        return File(dir, name(u)).also { f -> contentResolver.openInputStream(u)!!.use { i -> f.outputStream().use { i.copyTo(it) } } }
+    }
+
+    @Composable fun App() {
+        val ctx = LocalContext.current
+        val prefs = remember { ctx.getSharedPreferences("s", 0) }
+        val root = remember { File(filesDir, "fw").apply { mkdirs() } }
+        val shared = remember { getExternalFilesDir("shared")!! }
+        var tab by remember { mutableIntStateOf(0) }
+        var fw by remember { mutableStateOf(prefs.getString("fw", null)) }
+        var mem by remember { mutableFloatStateOf(prefs.getFloat("mem", 1024f)) }
+        var skin by remember { mutableStateOf(load(prefs.getString("skin", null))) }
+        var saved by remember { mutableStateOf(prefs.getStringSet("skins", emptySet())!!.map(::load)) }
+
+        val pick = rememberLauncherForActivityResult(OpenMultipleDocuments()) { uris ->
+            if (uris.isEmpty()) return@rememberLauncherForActivityResult
+            Vm.busy = true
+            thread {
+                val dir = File(root, "vm${System.currentTimeMillis()}")
+                runCatching { uris.forEach { prepare(copy(it, dir), dir, Vm::add) } }
+                    .onSuccess { fw = dir.name; prefs.edit().putString("fw", fw).apply(); Vm.add("Imported") }
+                    .onFailure { dir.deleteRecursively(); Vm.add("Import failed: ${it.message}") }
+                Vm.busy = false
+            }
+        }
+        val share = rememberLauncherForActivityResult(OpenMultipleDocuments()) { uris ->
+            thread { uris.forEach { runCatching { copy(it, shared) }.onFailure { e -> Vm.add("${e.message}") } } }
+        }
+
+        Scaffold(bottomBar = { NavigationBar {
+            listOf(R.string.device to "▶", R.string.logs to "≡", R.string.themes to "◐", R.string.settings to "⚙")
+                .forEachIndexed { i, (label, icon) -> NavigationBarItem(tab == i, { tab = i }, { Text(icon) }, label = { Text(str(label)) }) }
+        } }) { pad ->
+            Column(Modifier.padding(pad).padding(16.dp).fillMaxSize().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                when (tab) {
+                    0 -> {
+                        Device(skin, if (fw == null) str(R.string.nofw) else Vm.log.takeLast(900))
+                        if (Vm.busy) { LinearProgressIndicator(); Text(str(R.string.working)) }
+                        val on = Vm.process != null
+                        Button({ if (on) Vm.stop() else Vm.start(File(applicationInfo.nativeLibraryDir, "libqemu.so"),
+                            File(root, fw!!), shared, mem.toInt()) }, enabled = fw != null && !Vm.busy) {
+                            Text(str(if (on) R.string.stop else R.string.start)) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val audio = getSystemService(AudioManager::class.java)
+                            listOf(R.string.voldown to -1, R.string.volup to 1).forEach { (l, d) ->
+                                OutlinedButton({ audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, d, AudioManager.FLAG_SHOW_UI) }) { Text(str(l)) } }
+                        }
+                        FilledTonalButton({ pick.launch(arrayOf("*/*")) }, enabled = !on && !Vm.busy) { Text(str(R.string.import)) }
+                    }
+                    1 -> Text(Vm.log, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    2 -> {
+                        Device(skin, "12:00")
+                        Slider(skin.hue, { skin = skin.copy(hue = it) }, valueRange = 0f..360f)
+                        Slider(skin.light, { skin = skin.copy(light = it) }, valueRange = .05f..(.9f))
+                        Slider(skin.bezel, { skin = skin.copy(bezel = it) }, valueRange = 2f..24f)
+                        Slider(skin.corner, { skin = skin.copy(corner = it) }, valueRange = 0f..48f)
+                        Switch(skin.pill, { skin = skin.copy(pill = it) })
+                        OutlinedTextField(skin.name, { skin = skin.copy(name = it.replace("|", "")) }, label = { Text(str(R.string.name)) })
+                        Button({
+                            saved = saved.filter { it.name != skin.name } + skin
+                            prefs.edit().putString("skin", skin.pack()).putStringSet("skins", saved.map { it.pack() }.toSet()).apply()
+                        }) { Text(str(R.string.save)) }
+                        saved.forEach { s -> TextButton({ skin = s; prefs.edit().putString("skin", s.pack()).apply() }) { Text(s.name) } }
+                    }
+                    else -> {
+                        Text("${str(R.string.memory)}: ${mem.toInt()}")
+                        Slider(mem, { mem = it; prefs.edit().putFloat("mem", it).apply() }, valueRange = 256f..3072f, steps = 10)
+                        FilledTonalButton({ share.launch(arrayOf("*/*")) }) { Text(str(R.string.share)) }
+                        if (android.os.Build.VERSION.SDK_INT >= 33) OutlinedButton({
+                            startActivity(Intent(Settings.ACTION_APP_LOCALE_SETTINGS, Uri.parse("package:$packageName"))) }) { Text(str(R.string.language)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun Skin.pack() = "$name|$hue|$light|$bezel|$corner|$pill"
+fun load(s: String?) = s?.split("|")?.let { Skin(it[0], it[1].toFloat(), it[2].toFloat(), it[3].toFloat(), it[4].toFloat(), it[5].toBoolean()) } ?: Skin("Slate")
+
+@Composable fun Device(s: Skin, screen: String) {
+    val frame = Color.hsl(s.hue, .35f, s.light)
+    Column(Modifier.width(260.dp).height(440.dp)
+        .background(frame, RoundedCornerShape(s.corner.dp)).padding(s.bezel.dp)) {
+        Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black).padding(8.dp), Alignment.BottomStart) {
+            Text(screen, color = Color.White, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+        }
+        Box(Modifier.fillMaxWidth().height(28.dp).background(Color.Black), Alignment.Center) {
+            if (s.pill) Box(Modifier.size(90.dp, 5.dp).background(Color.White, RoundedCornerShape(3.dp)))
+            else Text("◀      ●      ■", color = Color.White)
+        }
+    }
+}

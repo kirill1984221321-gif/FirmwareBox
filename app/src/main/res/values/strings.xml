@@ -1,0 +1,18 @@
+<resources>
+<string name="device">Device</string>
+<string name="logs">Logs</string>
+<string name="themes">Themes</string>
+<string name="settings">Settings</string>
+<string name="import">Import firmware</string>
+<string name="start">Power on</string>
+<string name="stop">Power off</string>
+<string name="volup">Volume up</string>
+<string name="voldown">Volume down</string>
+<string name="share">Add to shared folder</string>
+<string name="working">Importing…</string>
+<string name="nofw">Import a firmware file to begin</string>
+<string name="memory">Guest memory (MB)</string>
+<string name="language">App language</string>
+<string name="save">Save theme</string>
+<string name="name">Theme name</string>
+</resources>

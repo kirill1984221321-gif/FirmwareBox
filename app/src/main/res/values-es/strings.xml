@@ -1,0 +1,18 @@
+<resources>
+<string name="device">Dispositivo</string>
+<string name="logs">Registros</string>
+<string name="themes">Temas</string>
+<string name="settings">Ajustes</string>
+<string name="import">Importar firmware</string>
+<string name="start">Encender</string>
+<string name="stop">Apagar</string>
+<string name="volup">Subir volumen</string>
+<string name="voldown">Bajar volumen</string>
+<string name="share">Añadir a carpeta compartida</string>
+<string name="working">Importando…</string>
+<string name="nofw">Importa un firmware para empezar</string>
+<string name="memory">Memoria invitada (MB)</string>
+<string name="language">Idioma de la app</string>
+<string name="save">Guardar tema</string>
+<string name="name">Nombre del tema</string>
+</resources>
