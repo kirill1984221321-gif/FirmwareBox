@@ -37,5 +37,7 @@ chmod +x /tmp/ui/init /tmp/ui/udhcpc.sh $L/*.so
 # smoke test
 sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
 cp /tmp/blank /tmp/disk; mkdir -p /tmp/share /tmp/t; echo hi >/tmp/share/a.txt
-(sleep 60; echo 'ls /shared; poweroff -f') | TMPDIR=/tmp/t HOME=/tmp/t timeout 250 $L/libumnet.so --passt $L/libpasst.so --dns 1.1.1.1 -- $L/libuml.so mem=512M ubd0=/tmp/disk fwtar=$A/alpine/rootfs.tgz initrd=$A/uml/initrd rdinit=/init stub_exe=$L/libstub.so panic=-1 con=null con0=fd:0,fd:1 fwshare=/tmp/share 2>&1 | tee /tmp/uml.log || true
+(sleep 60; echo 'ls /shared; poweroff -f') | TMPDIR=/tmp/t HOME=/tmp/t timeout 250 $L/libumnet.so --passt $L/libpasst.so --dns 1.1.1.1 -- $L/libuml.so mem=512M ubd0=/tmp/disk fwtar=$A/alpine/rootfs.tgz initrd=$A/uml/initrd rdinit=/init stub_exe=$L/libstub.so panic=-1 con=null con0=fd:0,fd:1 fwshare=/tmp/share >/tmp/uml.log 2>&1 || true
+pkill -9 -f "libuml|libpasst|libstub" || true
+cat /tmp/uml.log
 grep -q FWBOX-UML-READY /tmp/uml.log && grep -q FWBOX-NET-OK /tmp/uml.log
