@@ -15,4 +15,5 @@
 <string name="language">Язык приложения</string>
 <string name="save">Сохранить тему</string>
 <string name="name">Название темы</string>
+<string name="command">Команда гостю</string><string name="delete">Удалить</string>
 </resources>

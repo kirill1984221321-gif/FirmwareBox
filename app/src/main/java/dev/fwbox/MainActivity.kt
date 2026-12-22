@@ -56,6 +56,10 @@ object Vm {
                 add("Exited: ${p.waitFor()}"); if (process == p) process = null } }
             .onFailure { add("Start failed: ${it.message}") }
     }
+    fun send(line: String) = thread {
+        runCatching { process?.outputStream?.apply { write("$line\n".toByteArray()); flush() } }
+            .onFailure { add("Send failed: ${it.message}") }
+    }
     fun stop() { process?.destroy(); process = null }
 }
 
@@ -91,11 +95,12 @@ class MainActivity : ComponentActivity() {
         var skin by remember { mutableStateOf(load(prefs.getString("skin", null))) }
         var saved by remember { mutableStateOf(prefs.getStringSet("skins", emptySet())!!.map(::load)) }
 
+        var removed by remember { mutableIntStateOf(0) }
         val pick = rememberLauncherForActivityResult(OpenMultipleDocuments()) { uris ->
             if (uris.isEmpty()) return@rememberLauncherForActivityResult
             Vm.busy = true
             thread {
-                val dir = File(root, "vm${System.currentTimeMillis()}")
+                val dir = File(root, "${name(uris[0]).take(40)}-${System.currentTimeMillis() % 100000}")
                 runCatching { uris.forEach { prepare(copy(it, dir), dir, Vm::add) } }
                     .onSuccess { fw = dir.name; prefs.edit().putString("fw", fw).apply(); Vm.add("Imported") }
                     .onFailure { dir.deleteRecursively(); Vm.add("Import failed: ${it.message}") }
@@ -112,7 +117,7 @@ class MainActivity : ComponentActivity() {
         } }) { pad ->
             Column(Modifier.padding(pad).padding(16.dp).fillMaxSize().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                when (tab) {
+                key(removed) { when (tab) {
                     0 -> {
                         Device(skin, if (fw == null) str(R.string.nofw) else Vm.log.takeLast(900))
                         if (Vm.busy) { LinearProgressIndicator(); Text(str(R.string.working)) }
@@ -126,8 +131,22 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton({ audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, d, AudioManager.FLAG_SHOW_UI) }) { Text(str(l)) } }
                         }
                         FilledTonalButton({ pick.launch(arrayOf("*/*")) }, enabled = !on && !Vm.busy) { Text(str(R.string.import)) }
+                        if (!on && !Vm.busy) root.listFiles()?.sortedBy { it.name }?.forEach { d ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(fw == d.name, { fw = d.name; prefs.edit().putString("fw", fw).apply() })
+                                Text(d.name, Modifier.weight(1f))
+                                TextButton({ d.deleteRecursively(); fw = if (fw == d.name) null else fw
+                                    prefs.edit().putString("fw", fw).apply(); removed++ }) { Text(str(R.string.delete)) }
+                            }
+                        }
                     }
-                    1 -> Text(Vm.log, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    1 -> {
+                        var cmd by remember { mutableStateOf("") }
+                        OutlinedTextField(cmd, { cmd = it }, Modifier.fillMaxWidth(), singleLine = true,
+                            enabled = Vm.process != null, label = { Text(str(R.string.command)) },
+                            trailingIcon = { TextButton({ Vm.send(cmd); cmd = "" }, enabled = Vm.process != null) { Text("⏎") } })
+                        Text(Vm.log, Modifier.fillMaxWidth(), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    }
                     2 -> {
                         Device(skin, "12:00")
                         Slider(skin.hue, { skin = skin.copy(hue = it) }, valueRange = 0f..360f)
@@ -149,7 +168,7 @@ class MainActivity : ComponentActivity() {
                         if (android.os.Build.VERSION.SDK_INT >= 33) OutlinedButton({
                             startActivity(Intent(Settings.ACTION_APP_LOCALE_SETTINGS, Uri.parse("package:$packageName"))) }) { Text(str(R.string.language)) }
                     }
-                }
+                } }
             }
         }
     }

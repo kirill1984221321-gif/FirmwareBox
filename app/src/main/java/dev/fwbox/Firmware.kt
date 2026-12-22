@@ -31,7 +31,7 @@ fun prepare(file: File, dir: File, log: (String) -> Unit) {
             GZIPInputStream(file.inputStream()).use { i -> File(dir, file.name.removeSuffix(".gz")).outputStream().use { i.copyTo(it) } }
             file.delete()
         }
-        String(h, 257, 5) == "ustar" -> log("TAR package stored; unpack it first (not supported yet)")
+        String(h, 257, 5) == "ustar" -> { untar(file, dir); file.delete() }
     }
     dir.walk().filter { it.isFile }.toList().forEach {
         if (isSparse(it)) { log("Expanding sparse ${it.name}"); unsparse(it) }
@@ -78,4 +78,33 @@ private fun splitBoot(f: File, dir: File) = RandomAccessFile(f, "r").use { r ->
     }
     cut(page, kSize, "kernel")
     cut(page + (kSize + page - 1) / page * page, rSize, "ramdisk.img")
+}
+
+// Samsung .tar.md5 is a TAR with a checksum line appended; parsing stops there
+private fun untar(f: File, dir: File) = f.inputStream().buffered().use { i ->
+    val h = ByteArray(512); val buf = ByteArray(1 shl 16)
+    while (i.readNBytesCompat(h, 512) == 512 && String(h, 257, 5) == "ustar") {
+        val name = String(h, 0, 100).substringBefore('\u0000')
+        var left = String(h, 124, 11).trim().toLong(8)
+        var pad = (512 - left % 512) % 512
+        val out = File(dir, name)
+        require(out.canonicalPath.startsWith(dir.canonicalPath + File.separator)) { "Unsafe path: $name" }
+        val regular = h[156] == 0.toByte() || h[156] == '0'.code.toByte()
+        if (regular) out.parentFile!!.mkdirs()
+        (if (regular) out.outputStream() else null).use { o ->
+            while (left > 0) {
+                val n = i.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
+                check(n > 0) { "Truncated TAR" }
+                o?.write(buf, 0, n); left -= n
+            }
+        }
+        while (pad > 0) { check(i.read() >= 0); pad-- }
+    }
+}
+
+// InputStream.readNBytes needs API 33
+private fun java.io.InputStream.readNBytesCompat(b: ByteArray, len: Int): Int {
+    var n = 0
+    while (n < len) { val r = read(b, n, len - n); if (r < 0) break; n += r }
+    return n
 }
