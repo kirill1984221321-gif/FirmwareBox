@@ -3,7 +3,7 @@
 <string name="logs">Журнал</string>
 <string name="themes">Темы</string>
 <string name="settings">Настройки</string>
-<string name="import">Импорт прошивки</string>
+<string name="import_fw">Импорт прошивки</string>
 <string name="start">Включить</string>
 <string name="stop">Выключить</string>
 <string name="volup">Громче</string>

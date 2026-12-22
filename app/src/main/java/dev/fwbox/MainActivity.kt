@@ -130,7 +130,7 @@ class MainActivity : ComponentActivity() {
                             listOf(R.string.voldown to -1, R.string.volup to 1).forEach { (l, d) ->
                                 OutlinedButton({ audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, d, AudioManager.FLAG_SHOW_UI) }) { Text(str(l)) } }
                         }
-                        FilledTonalButton({ pick.launch(arrayOf("*/*")) }, enabled = !on && !Vm.busy) { Text(str(R.string.import)) }
+                        FilledTonalButton({ pick.launch(arrayOf("*/*")) }, enabled = !on && !Vm.busy) { Text(str(R.string.import_fw)) }
                         if (!on && !Vm.busy) root.listFiles()?.sortedBy { it.name }?.forEach { d ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(fw == d.name, { fw = d.name; prefs.edit().putString("fw", fw).apply() })

@@ -3,7 +3,7 @@
 <string name="logs">Registros</string>
 <string name="themes">Temas</string>
 <string name="settings">Ajustes</string>
-<string name="import">Importar firmware</string>
+<string name="import_fw">Importar firmware</string>
 <string name="start">Encender</string>
 <string name="stop">Apagar</string>
 <string name="volup">Subir volumen</string>
