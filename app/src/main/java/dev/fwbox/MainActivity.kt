@@ -42,7 +42,7 @@ object Vm {
         val kernel = files.firstOrNull { it.name in setOf("kernel", "Image", "kernel-ranchu", "zImage") }
             ?: return add("No kernel found. A disk image alone cannot boot.")
         val cmd = mutableListOf(qemu.path, "-M", "virt", "-cpu", "cortex-a57", "-m", "$mem",
-            "-nographic", "-monitor", "none", "-serial", "stdio", "-kernel", kernel.path,
+            "-nographic", "-nic", "none", "-monitor", "none", "-serial", "stdio", "-kernel", kernel.path,
             "-append", "console=ttyAMA0")
         files.firstOrNull { it.name.startsWith("ramdisk") }?.let { cmd += listOf("-initrd", it.path) }
         files.filter { it.extension == "img" && !it.name.startsWith("ramdisk") && !it.name.startsWith("boot") }
@@ -52,7 +52,12 @@ object Vm {
             "-device", "virtio-blk-device,drive=sh")
         runCatching { ProcessBuilder(cmd).redirectErrorStream(true).start() }
             .onSuccess { p -> process = p; thread {
-                runCatching { p.inputStream.bufferedReader().forEachLine(::add) }
+                runCatching {
+                    // read chunks, so a shell prompt without a newline still shows
+                    val r = p.inputStream.reader(); val b = CharArray(2048)
+                    while (true) { val n = r.read(b); if (n < 0) break
+                        log = (log + String(b, 0, n).replace(Regex("\u001B\\[[0-9;?]*[A-Za-z]|\r"), "")).takeLast(12000) }
+                }
                 add("Exited: ${p.waitFor()}"); if (process == p) process = null } }
             .onFailure { add("Start failed: ${it.message}") }
     }
@@ -89,6 +94,14 @@ class MainActivity : ComponentActivity() {
         val prefs = remember { ctx.getSharedPreferences("s", 0) }
         val root = remember { File(filesDir, "fw").apply { mkdirs() } }
         val shared = remember { getExternalFilesDir("shared")!! }
+        remember {
+            val names = assets.list("test").orEmpty()
+            if (names.isNotEmpty()) {
+                val dir = File(root, "test-linux").apply { mkdirs() }
+                names.forEach { n -> assets.open("test/$n").use { i -> File(dir, n).outputStream().use { i.copyTo(it) } } }
+                if (prefs.getString("fw", null) == null) prefs.edit().putString("fw", dir.name).apply()
+            }
+        }
         var tab by remember { mutableIntStateOf(0) }
         var fw by remember { mutableStateOf(prefs.getString("fw", null)) }
         var mem by remember { mutableFloatStateOf(prefs.getFloat("mem", 1024f)) }

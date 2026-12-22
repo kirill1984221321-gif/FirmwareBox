@@ -1,10 +1,27 @@
 name: apk
 on: [push, workflow_dispatch]
 jobs:
+  engine:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: c
+        with: { path: out, key: "engine-${{ hashFiles('ci/engine.sh') }}" }
+      - if: steps.c.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh ci/engine.sh 2>&1 | tee e.log || {
+            msg=$(tail -30 e.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with: { name: engine, path: out }
   build:
+    needs: engine
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: engine, path: app/src/main }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
