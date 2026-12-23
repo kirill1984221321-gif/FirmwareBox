@@ -8,3 +8,5 @@ https://github.com/zalexdev/linux-um-arm64 (kernel GPLv2, passt GPL-2.0+/BSD), p
 
 32-bit (armeabi-v7a): QEMU only, guest RAM capped at 512 MB. UML is arm64 only.
 32-bit engine is QEMU 9.2.4: 10.x dropped 64-bit guests on 32-bit hosts.
+
+The APK also contains AEmulator Plus v0.0.0.3.23 (GPL-3.0, https://github.com/somerandomusernam2/AEmulator-Plus), merged at build time by ci/merge.py. The combined APK is distributed under GPL-3.0.
