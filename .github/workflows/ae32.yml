@@ -1,0 +1,16 @@
+name: ae32-experiment
+on:
+  workflow_dispatch:
+  push: { paths: [ci/ae32.sh, .github/workflows/ae32.yml] }
+jobs:
+  qemu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -yq ninja-build pkg-config libglib2.0-dev-bin python3-venv flex bison >/dev/null
+          set -o pipefail
+          bash ci/ae32.sh 2>&1 | tee e.log || {
+            msg=$(grep -iE -B3 -A3 'error|fail|die' e.log | tail -30 | tr -d '\r' | cut -c1-200 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with: { name: qemu-arm32, path: out-ae32 }
