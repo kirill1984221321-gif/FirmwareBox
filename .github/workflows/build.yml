@@ -39,11 +39,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         id: c
-        with: { path: out-ae32, key: "ae32-${{ hashFiles('ci/ae32.sh') }}" }
+        with: { path: out-ae32, key: "ae32-${{ hashFiles('ci/ae32.sh', 'ci/senses32.sh') }}" }
       - if: steps.c.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -q && sudo apt-get install -yq ninja-build pkg-config libglib2.0-dev-bin python3-venv flex bison qemu-user >/dev/null
           bash ci/ae32.sh
+          sudo chmod -R a+rwX out-ae32
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh ci/senses32.sh 2>&1 | tee s.log || true
+          grep '^::' s.log || true
+          test -f out-ae32/jniLibs/armeabi-v7a/libqemu_senses32.so || { msg=$(grep -iE -A3 'error' s.log | tail -20 | tr -d '\r' | cut -c1-200 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: ae32, path: out-ae32 }
   build:
