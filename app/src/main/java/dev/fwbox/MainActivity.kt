@@ -115,6 +115,17 @@ object Vm {
         runCatching { p?.outputStream?.apply { write("$line\n".toByteArray()); flush() } }
             .onFailure { add("Send failed: ${it.message}") }
     } }
+    // runs a tiny ARM32 program under AEmulator's qemu-user, to see whether it works on this phone
+    fun test32(lib: File) = thread {
+        add("ARM32 engine test…")
+        runCatching {
+            val p = ProcessBuilder(File(lib, "libqemu_aemuplus_arm.so").path, "-0", "busybox", File(lib, "libbusybox32.so").path,
+                "sh", "-c", "echo ARM32-OK; uname -m").redirectErrorStream(true).start()
+            if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) { p.destroy(); add("Timeout") }
+            add(p.inputStream.bufferedReader().readText().takeLast(4000) + "Exit code: ${p.waitFor()}")
+        }.onFailure { add("Test failed: ${it.message}") }
+    }
+
     fun stop() {
         val p = process ?: return
         send("sync; poweroff -f")
@@ -200,6 +211,7 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton({ audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, d, AudioManager.FLAG_SHOW_UI) }) { Text(str(l)) } }
                         }
                         FilledTonalButton({ pick.launch(arrayOf("*/*")) }, enabled = !on && !Vm.busy) { Text(str(R.string.import_fw)) }
+                        OutlinedButton({ tab = 1; Vm.test32(File(applicationInfo.nativeLibraryDir)) }) { Text("Test ARM32 engine") }
                         if (!on && !Vm.busy) root.listFiles()?.sortedBy { it.name }?.forEach { d ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(fw == d.name, { fw = d.name; prefs.edit().putString("fw", fw).apply() })

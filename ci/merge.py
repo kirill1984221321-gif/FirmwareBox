@@ -22,6 +22,7 @@ for d in (ours/'res').glob('values*'):
     (theirs/'res'/d.name/'fw_strings.xml').write_text(f.read_text().replace('name="', 'name="fw_'))
 for sub in ('jniLibs', 'assets'):
     shutil.copytree(ours/sub, theirs/sub, dirs_exist_ok=True)
+shutil.copy(theirs/'jniLibs/armeabi-v7a/libbusybox32.so', theirs/'jniLibs/arm64-v8a/libbusybox32.so')
 m = theirs/'AndroidManifest.xml'
 # only our activity stays in the launcher; theirs opens from a button
 edit(m, '<category android:name="android.intent.category.LAUNCHER" />', '<category android:name="android.intent.category.DEFAULT" />')

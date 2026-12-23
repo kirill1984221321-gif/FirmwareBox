@@ -33,8 +33,21 @@ jobs:
             msg=$(tail -30 e.log | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: engine32, path: out32 }
+  ae32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: c
+        with: { path: out-ae32, key: "ae32-${{ hashFiles('ci/ae32.sh') }}" }
+      - if: steps.c.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq ninja-build pkg-config libglib2.0-dev-bin python3-venv flex bison >/dev/null
+          bash ci/ae32.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: ae32, path: out-ae32/libqemu_aemuplus_arm.so }
   build:
-    needs: [engine, engine32]
+    needs: [engine, engine32, ae32]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +55,8 @@ jobs:
         with: { name: engine, path: app/src/main }
       - uses: actions/download-artifact@v4
         with: { name: engine32, path: app/src/main }
+      - uses: actions/download-artifact@v4
+        with: { name: ae32, path: app/src/main/jniLibs/armeabi-v7a }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
       - uses: actions/cache@v4
