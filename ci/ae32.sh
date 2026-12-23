@@ -15,6 +15,6 @@ $CC -fPIC -shared -o $O/libglbuf.so $N/glbuf/glbuf.c || echo "FAILED glbuf"
 # smoke test: the engine runs a 32-bit ARM program
 mkdir -p /tmp/root
 curl -sSfL https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/armv7/alpine-minirootfs-3.22.0-armv7.tar.gz | tar xz -C /tmp/root
-qemu-arm $O/libqemu_aemuplus_arm.so -L /tmp/root /tmp/root/bin/busybox echo ENGINE-OK | tee t.log || true
-grep -q ENGINE-OK t.log && echo "::notice::arm32 engine ran a test program" || echo "::warning::arm32 engine did not run the test program"
+qemu-arm $O/libqemu_aemuplus_arm.so -L /tmp/root /tmp/root/bin/busybox echo ENGINE-OK >t.log 2>&1 || true
+grep -q ENGINE-OK t.log && echo "::notice::arm32 engine ran a test program" || echo "::warning::arm32 engine did not run the test program: $(tail -c 300 t.log | tr "\n" " ")"
 echo "::notice::built: $(ls $O | tr '\n' ' ')"
