@@ -36,3 +36,9 @@ g = pathlib.Path('ae/app/build.gradle.kts')
 # the application id stays app.aemu.plus: parts of their engine expect that data path
 edit(g, 'abiFilters += listOf("arm64-v8a")', 'abiFilters += listOf("arm64-v8a", "armeabi-v7a")')
 edit(g, 'versionCode = 323', 'versionCode = 400')
+# our own icon instead of theirs
+for d in ('drawable', 'mipmap-anydpi-v26'):
+    shutil.copytree(ours/'res'/d, theirs/'res'/d, dirs_exist_ok=True)
+shutil.copy(ours/'res/values/fw_icon.xml', theirs/'res/values/fw_icon.xml')
+for a in ('android:icon', 'android:roundIcon'):
+    edit(m, a + '="@mipmap/ic_launcher"', a + '="@mipmap/ic_fw"')
