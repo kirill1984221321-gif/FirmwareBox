@@ -16,3 +16,8 @@ def run(t, *cmd):
     print('::notice::' + cmd[0] + ' -> ' + res.replace('%', '%25').replace('\r', '').replace('\n', '%0A'))
 run(60, '/system/bin/sh', '-c', 'echo GUEST-SH-OK; ls /system/bin/servicemanager')
 run(20, '/system/bin/servicemanager')
+run(60, '/system/bin/sh', '-c', 'echo X')
+a = ['qemu-arm', sys.argv[1], '-strace', '-L', root, '-E', 'LD_LIBRARY_PATH=/system/lib', root + '/system/bin/sh', '-c', 'echo X']
+r = subprocess.run(a, capture_output=True, timeout=60)
+t = (r.stdout + r.stderr).decode(errors='replace').splitlines()
+print('::notice::trace ' + str(len(t)) + '%0A' + '%0A'.join(x[:110].replace('%', '%25') for x in t[-28:]))
