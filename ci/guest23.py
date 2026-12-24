@@ -19,7 +19,6 @@ def note(tag, argv, **kw):
     t = (r.stdout + r.stderr).decode(errors='replace').replace('%', '%25').splitlines()
     print('::notice::%s rc=%s lines=%d%%0A%s' % (tag, r.returncode, len(t), '%0A'.join(x[:110] for x in t[-14:])))
 S = root + '/system/bin/'
-note('files', ['file', S + 'sh', S + 'linker', S + 'servicemanager'])
-note('plain-qemu', ['qemu-arm', '-L', root, '-E', 'LD_LIBRARY_PATH=/system/lib', S + 'sh', '-c', 'echo X'])
-note('senses', ['qemu-arm', sys.argv[1], '-strace', '-D', '/tmp/s.log', '-d', 'guest_errors,page', '-L', root, S + 'sh', '-c', 'echo X'])
-note('senses-log', ['sh', '-c', 'ls -l /tmp/s.log; cut -c1-100 /tmp/s.log | tail -14'])
+S2 = ['qemu-arm', '-strace', '-L', root, '-E', 'LD_LIBRARY_PATH=/system/lib', S + 'sh', '-c', 'echo X']
+note('plain-strace', S2)
+note('libs', ['sh', '-c', 'ls -l %s/system/lib/libc.so %s/system/lib/libcutils.so %s/system/bin/sh' % (root, root, root)])
