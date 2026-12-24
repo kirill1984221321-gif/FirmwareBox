@@ -1,5 +1,4 @@
 package dev.fwbox
-import android.system.Os
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -56,39 +55,24 @@ object Guest23 {
         ZipInputStream(zip.inputStream().buffered()).use { z ->
             while (true) {
                 val e = z.nextEntry ?: error("No system.img in the archive")
-                if (e.name.endsWith("system.img")) { unyaffs(z, File(root, "system")); break }
+                if (e.name.endsWith("system.img")) {
+                    val img = File(root, "system.img")
+                    sparseCopy(z, img)
+                    java.io.RandomAccessFile(img, "r").use { Ext4(it).extract(File(root, "system")) }
+                    img.delete()
+                    break
+                }
             }
         }
         zip.delete(); File(root, ".ready").createNewFile()
     }
 
-    // YAFFS2 as written by mkyaffs2image: 2048 data bytes + 64 spare bytes per chunk
-    private fun unyaffs(src: java.io.InputStream, dir: File) {
-        dir.mkdirs()
-        val input = java.io.DataInputStream(src)
-        val page = ByteArray(2112)
-        val le = ByteBuffer.wrap(page).order(ByteOrder.LITTLE_ENDIAN)
-        val paths = HashMap<Int, File>().apply { put(1, dir) }
-        val sizes = HashMap<Int, Long>()
-        fun text(off: Int, len: Int) = String(page, off, len).substringBefore('\u0000')
-        while (runCatching { input.readFully(page) }.isSuccess) {
-            val id = le.getInt(2052); val chunk = le.getInt(2056); val bytes = le.getInt(2060)
-            if (chunk == 0 && id != 1) { // 1 is the root itself, its name is unset
-                val name = text(10, 255)
-                if (name.isEmpty()) continue
-                require(name != ".." && '/' !in name) { "Unsafe name" }
-                val f = File(paths[le.getInt(4)] ?: continue, name)
-                paths[id] = f
-                when (le.getInt(0)) {
-                    1 -> { f.outputStream().close(); sizes[id] = le.getInt(292).toLong() }
-                    2 -> Os.symlink(text(300, 159), f.path)
-                    3 -> f.mkdirs()
-                }
-            } else if (chunk != 0 && id in sizes) {
-                java.io.RandomAccessFile(paths.getValue(id), "rw").use {
-                    it.seek((chunk - 1) * 2048L); it.write(page, 0, bytes.coerceIn(0, 2048))
-                }
-            }
-        }
+    // the image is mostly zeros: skip those blocks instead of writing them
+    private fun sparseCopy(src: java.io.InputStream, dst: File) = java.io.RandomAccessFile(dst, "rw").use { o ->
+        val b = ByteArray(65536); var size = 0L
+        while (true) { val n = src.read(b); if (n < 0) break
+            if ((0 until n).any { b[it] != 0.toByte() }) { o.seek(size); o.write(b, 0, n) }
+            size += n }
+        o.setLength(size)
     }
 }
