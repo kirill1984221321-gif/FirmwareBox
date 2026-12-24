@@ -18,5 +18,5 @@ script -qec "qemu-arm -L $R -E LD_LIBRARY_PATH=/system/lib $S/sh -c 'echo GUEST-
 RUN=$(gh run list -w apk -s success -L1 --json databaseId -q '.[0].databaseId'); gh run download $RUN -n ae32 -D ae32
 E32=$(find ae32 -name libqemu_senses32.so)
 script -qec "qemu-arm $E32 -L $R -E LD_LIBRARY_PATH=/system/lib $S/sh -c 'echo GUEST-SH-OK; ls /system/bin/servicemanager'" o.log >/dev/null 2>&1; say low-senses $?
-timeout 15 script -qec "qemu-arm $E32 -L $R -E LD_LIBRARY_PATH=/system/lib $S/servicemanager" o.log >/dev/null 2>&1; say low-servicemanager $?
+script -qec "timeout -s KILL 15 qemu-arm $E32 -L $R -E LD_LIBRARY_PATH=/system/lib $S/servicemanager" o.log >/dev/null 2>&1; say low-servicemanager $?; pkill -9 -f libqemu_senses32 || true
 # executable bits are preserved by Ext4.kt
