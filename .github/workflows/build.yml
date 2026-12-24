@@ -61,6 +61,9 @@ jobs:
         with: { name: engine32, path: app/src/main }
       - uses: actions/download-artifact@v4
         with: { name: ae32, path: app/src/main }
+      - run: |
+          git clone -q --depth 1 https://github.com/Istratii-tech/SENSES.git /tmp/senses
+          $(ls -d $ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin)/clang --target=armv7a-linux-androideabi26 -O2 -Wall -I /tmp/senses/qemu/src native/binderd.c -o app/src/main/jniLibs/armeabi-v7a/libbinderd32.so
       - continue-on-error: true
         run: |
           sudo apt-get update -q && sudo apt-get install -yq qemu-user >/dev/null

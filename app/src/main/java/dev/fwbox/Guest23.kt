@@ -23,18 +23,32 @@ object Guest23 {
                 val engine = File(lib, "libqemu_senses32.so")
                 if (!engine.exists()) return@runCatching Vm.add("This needs a 32-bit ARM phone")
                 exec(engine, root, 30, "/system/bin/sh", "-c", "echo GUEST-SH-OK; ls /system/bin")
-                exec(engine, root, 8, "/system/bin/servicemanager")
+                val sock = File(files, "binder.sock").path
+                val daemon = ProcessBuilder(File(lib, "libbinderd32.so").path, sock)
+                    .redirectErrorStream(true).redirectOutput(File(root, "binderd.log")).start()
+                var sm: Process? = null
+                try {
+                    Thread.sleep(300)
+                    sm = guest(engine, root, sock, File(root, "sm.log"), "/system/bin/servicemanager")
+                    Thread.sleep(3000)
+                    exec(engine, root, 20, "/system/bin/service", "list", sock = sock)
+                    Vm.add("servicemanager alive: ${sm.isAlive}\n" + File(root, "sm.log").readText().takeLast(800))
+                } finally { sm?.destroy(); daemon.destroy() }
+                Vm.add(File(root, "binderd.log").readText().takeLast(500))
             }.onFailure { Vm.add("Android 2.3: $it") }
             running = false
         }
     }
 
-    private fun exec(engine: File, root: File, seconds: Long, vararg cmd: String) {
+    private fun guest(engine: File, root: File, sock: String, out: File, vararg cmd: String): Process =
+        ProcessBuilder(listOf(engine.path, "-L", root.path, "-E", "PATH=/system/bin",
+            "-E", "LD_LIBRARY_PATH=/system/lib", root.path + cmd[0]) + cmd.drop(1))
+            .redirectErrorStream(true).redirectOutput(out).apply { environment()["GUEST_BINDER"] = sock }.start()
+
+    private fun exec(engine: File, root: File, seconds: Long, vararg cmd: String, sock: String = "") {
         Vm.add("> ${cmd[0]}")
         val out = File(root, "out.log")
-        val p = ProcessBuilder(listOf(engine.path, "-L", root.path, "-E", "PATH=/system/bin",
-            "-E", "LD_LIBRARY_PATH=/system/lib", root.path + cmd[0]) + cmd.drop(1))
-            .redirectErrorStream(true).redirectOutput(out).start()
+        val p = guest(engine, root, sock, out, *cmd)
         val done = p.waitFor(seconds, TimeUnit.SECONDS)
         if (!done) p.destroy()
         Vm.add(out.readText().takeLast(2500))

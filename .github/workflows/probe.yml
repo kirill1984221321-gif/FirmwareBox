@@ -1,6 +1,6 @@
 name: probe
 on:
-  push: { paths: [ci/probe.sh, .github/workflows/probe.yml] }
+  push: { paths: [ci/probe.sh, native/binderd.c, .github/workflows/probe.yml] }
 jobs:
   probe:
     runs-on: ubuntu-latest

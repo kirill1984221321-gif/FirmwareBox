@@ -1,0 +1,184 @@
+/* binderd for the SENSES qemu shim (GPL-2.0-or-later). Single thread, poll loop.
+ * Simplified: references are never released, one-way calls are not serialised. */
+#define _GNU_SOURCE
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include "binder_proto.h"
+#define NC 1024
+#define NN 8192
+struct msg { struct msg *next; int pid, len, nfds, fds[16]; char b[]; };
+static struct conn { int fd, pid, uid, waiting, looper, depth, have, nfds, fds[64]; char *buf; int cap; struct conn *in[32]; } C[NC];
+static struct node { int pid; uint64_t ptr, cookie; } N[NN]; static int nn = 1;   /* node 0 = context manager */
+static struct link { struct link *next; int pid, node; uint64_t cookie; } *H[NN], *D;
+static struct msg *Q;   /* work for any looper of a process */
+
+static void put(struct conn *c, int type, const void *body, int len, const int *fds, int nfds) {
+    struct sb_hdr h = { .len = sizeof h + len, .type = type, .nfds = nfds, .flags = SB_F_MAGIC };
+    char ctl[CMSG_SPACE(16 * sizeof(int))] = {0};
+    struct iovec v[2] = { { &h, sizeof h }, { (void *)body, len } };
+    struct msghdr m = { .msg_iov = v, .msg_iovlen = 2 };
+    if (nfds) {
+        m.msg_control = ctl; m.msg_controllen = CMSG_SPACE(nfds * sizeof(int));
+        struct cmsghdr *k = CMSG_FIRSTHDR(&m); k->cmsg_level = SOL_SOCKET; k->cmsg_type = SCM_RIGHTS;
+        k->cmsg_len = CMSG_LEN(nfds * sizeof(int)); memcpy(CMSG_DATA(k), fds, nfds * sizeof(int));
+    }
+    if (c && c->fd >= 0) sendmsg(c->fd, &m, MSG_NOSIGNAL);
+}
+/* handle of a node inside process pid; handle 0 is the context manager */
+static uint32_t handle_for(int pid, int node) {
+    if (!node) return 0;
+    uint32_t n = 1; struct link **p = &H[pid % NN];
+    for (; *p; p = &(*p)->next) if ((*p)->pid == pid) { if ((*p)->node == node) return (*p)->cookie; n++; }
+    *p = calloc(1, sizeof **p); (*p)->pid = pid; (*p)->node = node; (*p)->cookie = n; return n;
+}
+static int node_of(int pid, uint32_t h) {
+    if (!h) return 0;
+    for (struct link *l = H[pid % NN]; l; l = l->next) if (l->pid == pid && l->cookie == h) return l->node;
+    return -1;
+}
+static void deliver(struct conn *t, struct msg *m) {
+    if (t) { t->waiting = 0; put(t, m->len >= 0 ? SB_R_TRANSACTION : SB_R_DEAD_BINDER, m->b, abs(m->len), m->fds, m->nfds); }
+    for (int i = 0; i < m->nfds; i++) close(m->fds[i]);
+    free(m);
+}
+static void flush(void) {
+    for (struct msg **p = &Q; *p;) {
+        struct conn *t = 0;
+        for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == (*p)->pid && C[i].waiting && C[i].looper) { t = &C[i]; break; }
+        if (!t) { p = &(*p)->next; continue; }
+        struct msg *m = *p; *p = m->next;
+        if (m->len > 0 && !(((struct sb_txn *)m->b)->flags & TF_ONE_WAY) && t->depth < 32) t->in[t->depth++] = *(struct conn **)(m->b + m->len);
+        deliver(t, m);
+    }
+}
+static void transact(struct conn *c, int reply, char *body, int len, int *fds, int nfds) {
+    struct sb_txn *x = (void *)body;
+    struct conn *to = 0; int pid = 0;
+    put(c, SB_R_ACK, 0, 0, 0, 0);
+    if (reply) {
+        if (c->depth) to = c->in[--c->depth];
+        if (!to) goto dead;
+        pid = to->pid;
+    } else {
+        int n = node_of(c->pid, x->handle);
+        if (n < 0 || !N[n].pid) goto dead;
+        pid = N[n].pid; x->node_ptr = N[n].ptr; x->node_cookie = N[n].cookie;
+    }
+    x->sender_pid = (x->flags & TF_ONE_WAY) ? 0 : c->pid; x->sender_euid = c->uid;
+    char *data = body + sizeof *x; uint64_t *off = (void *)(data + x->data_size);
+    for (unsigned i = 0; i < x->offsets_size / 8; i++) {
+        uint64_t o; memcpy(&o, off + i, 8);
+        if (o + 16 > x->data_size) goto dead;
+        struct flat_binder_object *f = (void *)(data + o);
+        int weak = f->type == BINDER_TYPE_WEAK_BINDER || f->type == BINDER_TYPE_WEAK_HANDLE, n;
+        if (f->type == BINDER_TYPE_BINDER || f->type == BINDER_TYPE_WEAK_BINDER) {
+            for (n = 1; n < nn; n++) if (N[n].pid == c->pid && N[n].ptr == f->binder) break;
+            if (n == nn) {
+                if (nn == NN) goto dead;
+                N[nn++] = (struct node){ c->pid, f->binder, f->cookie };
+                for (int op = SB_REF_INCREFS; op <= SB_REF_ACQUIRE; op++) {
+                    struct sb_ptr_cookie r = { .op = op, .ptr = f->binder, .cookie = f->cookie };
+                    put(c, SB_R_REF, &r, sizeof r, 0, 0);
+                }
+            }
+        } else if (f->type == BINDER_TYPE_HANDLE || f->type == BINDER_TYPE_WEAK_HANDLE) {
+            if ((n = node_of(c->pid, f->handle)) < 0) goto dead;
+        } else continue;   /* file descriptors travel beside the data */
+        if (N[n].pid == pid) { f->type = weak ? BINDER_TYPE_WEAK_BINDER : BINDER_TYPE_BINDER; f->binder = N[n].ptr; f->cookie = N[n].cookie; }
+        else { f->type = weak ? BINDER_TYPE_WEAK_HANDLE : BINDER_TYPE_HANDLE; f->handle = handle_for(pid, n); f->cookie = 0; }
+    }
+    put(c, SB_R_COMPLETE, 0, 0, 0, 0);
+    if (reply) { put(to, SB_R_REPLY, body, len, fds, nfds); goto done; }
+    /* nested call: it must go to the thread already waiting in this chain */
+    if (!(x->flags & TF_ONE_WAY))
+        for (struct conn *w = c; w->depth && w->in[w->depth - 1]; w = w->in[w->depth - 1])
+            if (w->in[w->depth - 1]->pid == pid) { to = w->in[w->depth - 1]; break; }
+    if (to && to->depth < 32) { to->in[to->depth++] = c; put(to, SB_R_TRANSACTION, body, len, fds, nfds); goto done; }
+    struct msg *m = calloc(1, sizeof *m + len + sizeof c), **p = &Q;
+    m->pid = pid; m->len = len; memcpy(m->b, body, len); memcpy(m->b + len, &c, sizeof c);
+    for (int i = 0; i < nfds && i < 16; i++) m->fds[m->nfds++] = dup(fds[i]);
+    while (*p) p = &(*p)->next;
+    *p = m; goto done;
+dead:
+    put(c, SB_R_DEAD_REPLY, 0, 0, 0, 0);
+done:
+    for (int i = 0; i < nfds; i++) close(fds[i]);
+}
+static void drop(struct conn *c) {
+    int pid = c->pid;
+    close(c->fd); c->fd = -1; free(c->buf); c->buf = 0;
+    for (int i = 0; i < c->depth; i++) if (c->in[i]) put(c->in[i], SB_R_DEAD_REPLY, 0, 0, 0, 0);
+    for (int i = 0; i < NC; i++) for (int k = 0; k < C[i].depth; k++) if (C[i].in[k] == c) C[i].in[k] = 0;
+    for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == pid) return;
+    for (int n = 0; n < nn; n++) if (pid && N[n].pid == pid) {
+        N[n].pid = 0;
+        for (struct link *d = D; d; d = d->next) if (d->node == n) {
+            struct msg *m = calloc(1, sizeof *m + 8); m->pid = d->pid; m->len = -8; memcpy(m->b, &d->cookie, 8);
+            m->next = Q; Q = m;
+        }
+    }
+}
+static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
+    int fds[16], nf = h->nfds < 16 ? h->nfds : 16;
+    if (nf > c->nfds) nf = c->nfds;
+    memcpy(fds, c->fds, nf * sizeof(int)); memmove(c->fds, c->fds + nf, (c->nfds -= nf) * sizeof(int));
+    switch (h->type) {
+    case SB_HELLO: c->pid = ((struct sb_hello *)b)->pid; c->uid = ((struct sb_hello *)b)->uid; put(c, SB_R_OK, 0, 0, 0, 0); break;
+    case SB_SET_CTX_MGR: N[0] = (struct node){ c->pid, 0, 0 }; put(c, SB_R_OK, 0, 0, 0, 0); fprintf(stderr, "binderd: context manager pid %d\n", c->pid); break;
+    case SB_TRANSACT: case SB_REPLY: transact(c, h->type == SB_REPLY, b, len, fds, nf); return;
+    case SB_LOOPER: c->looper = *(int *)b != 2; break;
+    case SB_WAIT: c->waiting = 1; break;
+    case SB_UNWAIT: c->waiting = 0; break;
+    case SB_DEATH: {
+        struct sb_death *d = (void *)b; int n = node_of(c->pid, d->handle);
+        if (d->op == 0 && n >= 0) { struct link *l = calloc(1, sizeof *l); *l = (struct link){ D, c->pid, n, d->cookie }; D = l; }
+        else if (d->op == 1) { for (struct link **p = &D; *p; p = &(*p)->next) if ((*p)->pid == c->pid && (*p)->cookie == d->cookie) { *p = (*p)->next; break; }
+            put(c, SB_R_CLEAR_DEATH_DONE, &d->cookie, 8, 0, 0); }
+        break; }
+    case SB_BYE: drop(c); break;
+    }
+    for (int i = 0; i < nf; i++) close(fds[i]);
+}
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    signal(SIGPIPE, SIG_IGN);
+    struct sockaddr_un a = { .sun_family = AF_UNIX }; strncpy(a.sun_path, argv[1], sizeof a.sun_path - 1); unlink(argv[1]);
+    int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (bind(ls, (void *)&a, sizeof a) || listen(ls, 64)) { perror("binderd"); return 1; }
+    for (int i = 0; i < NC; i++) C[i].fd = -1;
+    for (;;) {
+        struct pollfd p[NC + 1] = { { ls, POLLIN, 0 } }; int map[NC + 1], n = 1;
+        for (int i = 0; i < NC; i++) if (C[i].fd >= 0) { p[n] = (struct pollfd){ C[i].fd, POLLIN, 0 }; map[n++] = i; }
+        if (poll(p, n, -1) < 0) continue;
+        if (p[0].revents) for (int i = 0, fd = accept4(ls, 0, 0, SOCK_CLOEXEC); i < NC; i++) if (C[i].fd < 0) { memset(&C[i], 0, sizeof C[i]); C[i].fd = fd; break; }
+        for (int k = 1; k < n; k++) {
+            struct conn *c = &C[map[k]];
+            if (!p[k].revents || c->fd != p[k].fd) continue;
+            if (c->cap - c->have < 65536) c->buf = realloc(c->buf, c->cap = c->have + 131072);
+            char ctl[CMSG_SPACE(64 * sizeof(int))];
+            struct iovec v = { c->buf + c->have, c->cap - c->have };
+            struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = sizeof ctl };
+            ssize_t r = recvmsg(c->fd, &m, MSG_CMSG_CLOEXEC);
+            if (r <= 0) { drop(c); continue; }
+            for (struct cmsghdr *q = CMSG_FIRSTHDR(&m); q; q = CMSG_NXTHDR(&m, q))
+                for (unsigned j = 0; j < (q->cmsg_len - CMSG_LEN(0)) / sizeof(int) && c->nfds < 64; j++) c->fds[c->nfds++] = ((int *)CMSG_DATA(q))[j];
+            c->have += r;
+            struct sb_hdr h;
+            while (c->fd >= 0 && c->have >= (int)sizeof h) {
+                memcpy(&h, c->buf, sizeof h);
+                if (h.len < sizeof h || h.len > 4u << 20) { drop(c); break; }
+                if (c->have < (int)h.len) { if (c->cap < (int)h.len) c->buf = realloc(c->buf, c->cap = h.len + 65536); break; }
+                char *copy = malloc(h.len); memcpy(copy, c->buf, h.len);
+                memmove(c->buf, c->buf + h.len, c->have -= h.len);
+                handle(c, &h, copy + sizeof h, h.len - sizeof h); free(copy);
+            }
+        }
+        flush();
+    }
+}
