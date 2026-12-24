@@ -73,7 +73,7 @@ object Guest23 {
         fun text(off: Int, len: Int) = String(page, off, len).substringBefore('\u0000')
         while (runCatching { input.readFully(page) }.isSuccess) {
             val id = le.getInt(2052); val chunk = le.getInt(2056); val bytes = le.getInt(2060)
-            if (chunk == 0) {
+            if (chunk == 0 && id != 1) { // 1 is the root itself, its name is unset
                 val name = text(10, 255)
                 if (name.isEmpty()) continue
                 require(name != ".." && '/' !in name) { "Unsafe name" }
@@ -84,7 +84,7 @@ object Guest23 {
                     2 -> Os.symlink(text(300, 159), f.path)
                     3 -> f.mkdirs()
                 }
-            } else if (id in sizes) {
+            } else if (chunk != 0 && id in sizes) {
                 java.io.RandomAccessFile(paths.getValue(id), "rw").use {
                     it.seek((chunk - 1) * 2048L); it.write(page, 0, bytes.coerceIn(0, 2048))
                 }
