@@ -64,7 +64,7 @@ jobs:
       - continue-on-error: true
         run: |
           sudo apt-get update -q && sudo apt-get install -yq qemu-user >/dev/null
-          python3 ci/guest23.py app/src/main/jniLibs/armeabi-v7a/libqemu_senses32.so
+          python3 ci/guest23.py app/src/main/jniLibs/armeabi-v7a/libqemu_senses32.so >g.log 2>&1 || echo "::error::$(tail -12 g.log | tr -d "\r" | cut -c1-200 | sed "s/%/%25/g" | awk "{printf \"%s%%0A\", \$0}")"; grep "^::" g.log || true
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
       - uses: actions/cache@v4
