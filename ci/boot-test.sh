@@ -22,6 +22,8 @@ echo "::notice::binderd%0A$(msg /tmp/bd.log)"
 # graphics stage (reported, not yet required): software SurfaceFlinger draws into a plain file
 mkdir -p $R/dev/log $R/dev/graphics; for f in main system events radio; do : >$R/dev/log/$f; done
 truncate -s 768000 $R/dev/graphics/fb0
+echo "0 0 android" >$R/system/lib/egl/egl.cfg   # software OpenGL instead of the SDK emulator host GPU
+echo "::notice::egl libs: $(ls $R/system/lib/egl | tr "\n" " ")"
 run() { script -qec "timeout -s KILL $1 qemu-arm $E32 $O -E ANDROID_ROOT=/system -E ANDROID_DATA=/data -E ANDROID_ASSETS=/system/app -E ANDROID_BOOTLOGO=1 -E EXTERNAL_STORAGE=/mnt/sdcard -E ASEC_MOUNTPOINT=/mnt/asec -strace $S/$2" /tmp/$3.log >/dev/null 2>&1 & }
 run 100 surfaceflinger sf; sleep 30
 run 60 bootanimation ba; sleep 40
