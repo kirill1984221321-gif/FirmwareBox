@@ -28,7 +28,7 @@ run 60 bootanimation ba; sleep 40
 script -qec "timeout -s KILL 30 qemu-arm $E32 $O $S/service list" /tmp/svc2.log >/dev/null 2>&1
 alive=$(pgrep -fc "bin/surfaceflinger"); pixels=$(tr -d '\0' <$R/dev/graphics/fb0 | wc -c)
 cat $R/dev/log/main $R/dev/log/system >/tmp/all.bin 2>/dev/null
-python3 ci/logcat.py /tmp/all.bin 14 >/tmp/lc.log
+python3 ci/logcat.py /tmp/all.bin 400 | grep -v "Waiting for service" | tail -22 >/tmp/lc.log
 echo "::notice::graphics surfaceflinger=$alive fb_nonzero_bytes=$pixels%0A$(msg /tmp/svc2.log)"
 echo "::notice::surfaceflinger out%0A$(msg /tmp/sf.log)%0Abootanimation:%0A$(msg /tmp/ba.log)"
 grep -a -vE "clock_gettime|futex|nanosleep|^qemu|^R[01]|^PSR" /tmp/sf.log | grep -aB14 -m1 SIGSEGV | tail -14 >/tmp/tr.log
