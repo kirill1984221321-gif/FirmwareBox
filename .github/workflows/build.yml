@@ -64,10 +64,10 @@ jobs:
       - run: |
           git clone -q --depth 1 https://github.com/Istratii-tech/SENSES.git /tmp/senses
           $(ls -d $ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin)/clang --target=armv7a-linux-androideabi26 -O2 -Wall -I /tmp/senses/qemu/src native/binderd.c -o app/src/main/jniLibs/armeabi-v7a/libbinderd32.so
-      - continue-on-error: true
+      - name: First boot test (Android 2.3)
         run: |
           sudo apt-get update -q && sudo apt-get install -yq qemu-user >/dev/null
-          python3 ci/guest23.py app/src/main/jniLibs/armeabi-v7a/libqemu_senses32.so >g.log 2>&1 || echo "::error::$(tail -12 g.log | tr -d "\r" | cut -c1-200 | sed "s/%/%25/g" | awk "{printf \"%s%%0A\", \$0}")"; grep "^::" g.log || true
+          bash ci/boot-test.sh
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
       - uses: actions/cache@v4

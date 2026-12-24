@@ -12,6 +12,12 @@ echo "ecf5537feab92641b99d7482f551f2195d3a5bd34acef9d52bfbff353a607397  qemu-8.2
 tar xf qemu-8.2.4.tar.xz; cd qemu-8.2.4
 for p in /tmp/senses/qemu/patches/*.patch; do patch -p1 -N <$p >/dev/null || { echo "error: patch $p"; exit 1; }; done
 cp /tmp/senses/qemu/src/* linux-user/
+# 32-bit hosts run with guest_base != 0, so guest pointers need g2h (on arm64 it is 0 and raw casts worked)
+B=linux-user/guest_binder.c
+for f in tr-\>data.ptr.buffer tr-\>data.ptr.offsets bwr-\>write_buffer bwr-\>read_buffer; do
+  grep -q "(uintptr_t)$(echo "$f" | tr -d '\\')" $B || { echo "error: $f not found"; exit 1; }
+  sed -i "s/(uintptr_t)$f/(uintptr_t)g2h_untagged($f)/g" $B
+done
 export PKG_CONFIG=pkg-config PKG_CONFIG_LIBDIR=$S/usr/lib/pkgconfig PKG_CONFIG_SYSROOT_DIR=$S
 ./configure --cross-prefix=llvm- --cc="clang --target=armv7-alpine-linux-musleabihf --sysroot=$S" --host-cc=gcc --static --disable-pie --target-list=arm-linux-user --disable-system --disable-tools --without-default-features --disable-werror --extra-cflags=-O3 --extra-ldflags=-fuse-ld=lld
 ninja -C build qemu-arm
