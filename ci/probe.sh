@@ -12,3 +12,10 @@ script -qec "qemu-arm -L $R -E LD_LIBRARY_PATH=/system/lib $S/sh -c 'echo X'" o.
 script -qec "qemu-arm -B 0x10000000 -L $R -E LD_LIBRARY_PATH=/system/lib $S/sh -c 'echo X'" o.log >/dev/null 2>&1; say tty-sh-base $?
 for f in bin/sh bin/linker lib/libc.so; do debugfs -R "dump /$f /tmp/ref" $R/system.img >/dev/null 2>&1; echo "$f ours=$(md5sum <$R/system/$f | cut -c1-8) debugfs=$(md5sum </tmp/ref | cut -c1-8)"; done >o.log; say compare 0
 for f in sh linker; do readelf -hlW $S/$f | grep -E "Type:|Entry|LOAD|INTERP|interpreter|Flags:" ; done >o.log 2>&1; say elf 0 16
+sudo sysctl -w vm.mmap_min_addr=4096 >/dev/null
+script -qec "qemu-arm -L $R -E LD_LIBRARY_PATH=/system/lib $S/sh -c 'echo GUEST-SH-OK'" o.log >/dev/null 2>&1; say low-stock $?
+# the SENSES engine from the last APK build (itself run under emulation here)
+RUN=$(gh run list -w apk -s success -L1 --json databaseId -q '.[0].databaseId'); gh run download $RUN -n ae32 -D ae32
+E32=$(find ae32 -name libqemu_senses32.so)
+script -qec "qemu-arm $E32 -L $R -E LD_LIBRARY_PATH=/system/lib $S/sh -c 'echo GUEST-SH-OK; ls /system/bin/servicemanager'" o.log >/dev/null 2>&1; say low-senses $?
+timeout 15 script -qec "qemu-arm $E32 -L $R -E LD_LIBRARY_PATH=/system/lib $S/servicemanager" o.log >/dev/null 2>&1; say low-servicemanager $?

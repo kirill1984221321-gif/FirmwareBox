@@ -7,3 +7,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -q && sudo apt-get install -yq qemu-user strace >/dev/null && bash ci/probe.sh
+        env: { GH_TOKEN: "${{ github.token }}" }
