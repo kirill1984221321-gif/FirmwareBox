@@ -1,0 +1,9 @@
+name: probe
+on:
+  push: { paths: [ci/probe.sh, .github/workflows/probe.yml] }
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -yq qemu-user strace >/dev/null && bash ci/probe.sh
