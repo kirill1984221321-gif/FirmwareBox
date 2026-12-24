@@ -61,6 +61,10 @@ jobs:
         with: { name: engine32, path: app/src/main }
       - uses: actions/download-artifact@v4
         with: { name: ae32, path: app/src/main }
+      - continue-on-error: true
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq qemu-user >/dev/null
+          python3 ci/guest23.py app/src/main/jniLibs/armeabi-v7a/libqemu_senses32.so
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
       - uses: actions/cache@v4

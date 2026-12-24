@@ -121,7 +121,7 @@ object Vm {
         runCatching {
             val senses = File(lib, "libqemu_senses32.so")
             val p = ProcessBuilder((if (senses.exists()) senses else File(lib, "libqemu_aemuplus_arm.so")).path, "-0", "busybox", File(lib, "libbusybox32.so").path,
-                "sh", "-c", "echo ARM32-OK; uname -m").redirectErrorStream(true).start()
+                "sh", "-c", "echo ARM32-OK").redirectErrorStream(true).start()
             if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) { p.destroy(); add("Timeout") }
             add(p.inputStream.bufferedReader().readText().takeLast(4000) + "Exit code: ${p.waitFor()}")
         }.onFailure { add("Test failed: ${it.message}") }
@@ -223,6 +223,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     1 -> {
+                        Button({ Guest23.run(filesDir, File(applicationInfo.nativeLibraryDir)) }) { Text("Android 2.3 (Google)") }
                         var cmd by remember { mutableStateOf("") }
                         OutlinedTextField(cmd, { cmd = it }, Modifier.fillMaxWidth(), singleLine = true,
                             enabled = Vm.process != null, label = { Text(str(R.string.command)) },
