@@ -22,7 +22,7 @@ echo "::notice::binderd%0A$(msg /tmp/bd.log)"
 # graphics stage (reported, not yet required): software SurfaceFlinger draws into a plain file
 mkdir -p $R/dev/log $R/dev/graphics; for f in main system events radio; do : >$R/dev/log/$f; done
 truncate -s 768000 $R/dev/graphics/fb0
-run() { script -qec "timeout -s KILL $1 qemu-arm $E32 $O -E ANDROID_ROOT=/system -E ANDROID_DATA=/data $S/$2" /tmp/$3.log >/dev/null 2>&1 & }
+run() { script -qec "timeout -s KILL $1 qemu-arm $E32 $O -E ANDROID_ROOT=/system -E ANDROID_DATA=/data -E ANDROID_ASSETS=/system/app -E ANDROID_BOOTLOGO=1 -E EXTERNAL_STORAGE=/mnt/sdcard -E ASEC_MOUNTPOINT=/mnt/asec -strace $S/$2" /tmp/$3.log >/dev/null 2>&1 & }
 run 100 surfaceflinger sf; sleep 30
 run 60 bootanimation ba; sleep 40
 script -qec "timeout -s KILL 30 qemu-arm $E32 $O $S/service list" /tmp/svc2.log >/dev/null 2>&1
@@ -31,6 +31,8 @@ cat $R/dev/log/main $R/dev/log/system >/tmp/all.bin 2>/dev/null
 python3 ci/logcat.py /tmp/all.bin 14 >/tmp/lc.log
 echo "::notice::graphics surfaceflinger=$alive fb_nonzero_bytes=$pixels%0A$(msg /tmp/svc2.log)"
 echo "::notice::surfaceflinger out%0A$(msg /tmp/sf.log)%0Abootanimation:%0A$(msg /tmp/ba.log)"
+grep -a -vE "clock_gettime|futex|nanosleep|^qemu|^R[01]|^PSR" /tmp/sf.log | grep -aB14 -m1 SIGSEGV | tail -14 >/tmp/tr.log
+echo "::notice::trace%0A$(msg /tmp/tr.log)"
 echo "::notice::logcat%0A$(sed 's/%/%25/g' /tmp/lc.log | awk '{printf "%s%%0A", $0}')"
 pkill -9 -f libqemu_senses32; pkill binderd
 grep -q "Found [0-9]* services" /tmp/svc.log
