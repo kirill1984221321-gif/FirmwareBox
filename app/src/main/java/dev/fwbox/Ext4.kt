@@ -82,7 +82,7 @@ class Ext4(private val img: RandomAccessFile) {
                     }
                 }
             }
-            0x8000 -> copy(ino, to)
+            0x8000 -> { copy(ino, to); if (ino.u16(0) and 0x49 != 0) to.setExecutable(true, false) }  // qemu refuses non-executable programs
             0xA000 -> {
                 val size = ino.u32(4).toInt()
                 val target = if (size < 60) String(ino.array(), 40, size) else {

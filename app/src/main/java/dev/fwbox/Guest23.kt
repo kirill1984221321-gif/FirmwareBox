@@ -19,7 +19,7 @@ object Guest23 {
         thread {
             runCatching {
                 val root = File(files, "guest23")
-                if (!File(root, ".ready").exists()) prepare(root)
+                if (!File(root, ".ready2").exists()) prepare(root)
                 val engine = File(lib, "libqemu_senses32.so")
                 if (!engine.exists()) return@runCatching Vm.add("This needs a 32-bit ARM phone")
                 exec(engine, root, 30, "/system/bin/sh", "-c", "echo GUEST-SH-OK; ls /system/bin")
@@ -64,7 +64,7 @@ object Guest23 {
                 }
             }
         }
-        zip.delete(); File(root, ".ready").createNewFile()
+        zip.delete(); File(root, ".ready2").createNewFile()
     }
 
     // the image is mostly zeros: skip those blocks instead of writing them
