@@ -5,6 +5,7 @@ src = open('ci/guest23.py').read()
 exec(compile(src[:src.index('def run(t')], 'unpack', 'exec'))
 P
 R=/tmp/g; S=$R/system/bin; E32=$PWD/app/src/main/jniLibs/armeabi-v7a/libqemu_senses32.so
+chmod +x "$E32"   # artifacts drop the executable bit
 gcc -O1 -Wall -I /tmp/senses/qemu/src native/binderd.c -o /tmp/binderd || exit 1
 sudo sysctl -qw vm.mmap_min_addr=4096
 /tmp/binderd /tmp/b.sock >/tmp/bd.log 2>&1 &
