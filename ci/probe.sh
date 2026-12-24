@@ -20,3 +20,7 @@ E32=$(find ae32 -name libqemu_senses32.so)
 script -qec "qemu-arm $E32 -L $R -E LD_LIBRARY_PATH=/system/lib $S/sh -c 'echo GUEST-SH-OK; ls /system/bin/servicemanager'" o.log >/dev/null 2>&1; say low-senses $?
 script -qec "timeout -s KILL 15 qemu-arm $E32 -L $R -E LD_LIBRARY_PATH=/system/lib $S/servicemanager" o.log >/dev/null 2>&1; say low-servicemanager $?; pkill -9 -f libqemu_senses32 || true
 # executable bits are preserved by Ext4.kt
+O="-L $R -E PATH=/system/bin -E LD_LIBRARY_PATH=/system/lib"
+script -qec "timeout -s KILL 20 qemu-arm $E32 $O $S/sh -c 'ls /system/bin/servicemanager && echo LS-OK'" o.log >/dev/null 2>&1; say low-ls $?
+script -qec "timeout -s KILL 15 qemu-arm $E32 $O $S/servicemanager" o.log >/dev/null 2>&1; rc=$?; pkill -9 -f libqemu_senses32
+grep -iE -m12 "signal|fault|abort|addr|binder|error" o.log >h; mv h o.log; say low-sm-head $rc
