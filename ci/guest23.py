@@ -14,10 +14,12 @@ def run(t, *cmd):
     try: r = subprocess.run(a, capture_output=True, timeout=t); res = f'exit {r.returncode}: ' + (r.stdout + r.stderr)[-300:].decode(errors='replace')
     except subprocess.TimeoutExpired as e: res = f'alive after {t}s: ' + ((e.stdout or b'') + (e.stderr or b''))[-300:].decode(errors='replace')
     print('::notice::' + cmd[0] + ' -> ' + res.replace('%', '%25').replace('\r', '').replace('\n', '%0A'))
-run(60, '/system/bin/sh', '-c', 'echo GUEST-SH-OK; ls /system/bin/servicemanager')
-run(20, '/system/bin/servicemanager')
-run(60, '/system/bin/sh', '-c', 'echo X')
-a = ['qemu-arm', sys.argv[1], '-strace', '-L', root, '-E', 'LD_LIBRARY_PATH=/system/lib', root + '/system/bin/sh', '-c', 'echo X']
-r = subprocess.run(a, capture_output=True, timeout=60)
-t = (r.stdout + r.stderr).decode(errors='replace').splitlines()
-print('::notice::trace ' + str(len(t)) + '%0A' + '%0A'.join(x[:110].replace('%', '%25') for x in t[-28:]))
+def note(tag, argv, **kw):
+    r = subprocess.run(argv, capture_output=True, timeout=60, **kw)
+    t = (r.stdout + r.stderr).decode(errors='replace').replace('%', '%25').splitlines()
+    print('::notice::%s rc=%s lines=%d%%0A%s' % (tag, r.returncode, len(t), '%0A'.join(x[:110] for x in t[-14:])))
+S = root + '/system/bin/'
+note('files', ['file', S + 'sh', S + 'linker', S + 'servicemanager'])
+note('plain-qemu', ['qemu-arm', '-L', root, '-E', 'LD_LIBRARY_PATH=/system/lib', S + 'sh', '-c', 'echo X'])
+note('senses', ['qemu-arm', sys.argv[1], '-strace', '-D', '/tmp/s.log', '-d', 'guest_errors,page', '-L', root, S + 'sh', '-c', 'echo X'])
+note('senses-log', ['sh', '-c', 'ls -l /tmp/s.log; cut -c1-100 /tmp/s.log | tail -14'])
