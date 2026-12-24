@@ -3,6 +3,7 @@ import hashlib, io, os, struct, subprocess, sys, urllib.request, zipfile
 data = urllib.request.urlopen('https://dl.google.com/android/repository/sys-img/android/armeabi-v7a-10_r05.zip').read()
 assert hashlib.sha1(data).hexdigest() == '8537616a7add47cce24c60f18bc2429e3dc90ae3'
 z = zipfile.ZipFile(io.BytesIO(data)); img = z.read(next(n for n in z.namelist() if n.endswith('system.img')))
+print('::notice::size %d; ' % len(img) + ' | '.join('spare=%s type=%s name=%s' % (img[o+2048:o+2064].hex(), img[o:o+8].hex(), img[o+10:o+22].hex()) for o in range(0, 5*2112, 2112)))
 root = '/tmp/g'; paths = {1: root + '/system'}; os.makedirs(paths[1])
 for o in range(0, len(img) - 2111, 2112):
     p = img[o:o+2112]; oid, chunk, n = struct.unpack_from('<III', p, 2052)
