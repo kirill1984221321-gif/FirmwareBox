@@ -60,7 +60,6 @@ static void flush(void) {
 static void transact(struct conn *c, int reply, char *body, int len, int *fds, int nfds) {
     struct sb_txn *x = (void *)body;
     struct conn *to = 0; int pid = 0;
-    put(c, SB_R_ACK, 0, 0, 0, 0);
     if (reply) {
         if (c->depth) to = c->in[--c->depth];
         if (!to) goto dead;
@@ -83,7 +82,8 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
             if (n == nn) {
                 if (nn == NN) goto dead;
                 N[nn++] = (struct node){ c->pid, f->binder, f->cookie };
-                for (int op = SB_REF_INCREFS; op <= SB_REF_ACQUIRE; op++) {
+                /* a weak binder gets only a weak reference, as in the kernel driver */
+                for (int op = SB_REF_INCREFS; op <= (weak ? SB_REF_INCREFS : SB_REF_ACQUIRE); op++) {
                     struct sb_ptr_cookie r = { .op = op, .ptr = f->binder, .cookie = f->cookie };
                     put(c, SB_R_REF, &r, sizeof r, 0, 0);
                 }
@@ -99,6 +99,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
         else { f->type = weak ? BINDER_TYPE_WEAK_HANDLE : BINDER_TYPE_HANDLE; f->handle = handle_for(pid, n); f->cookie = 0; }
     }
     if (getenv("BINDERD_TRACE")) fprintf(stderr, "%s %d>%d code=%u flags=%x len=%u offs=%u nfds=%d\n", reply ? "R" : "T", c->pid, pid, x->code, x->flags, (unsigned)x->data_size, (unsigned)x->offsets_size, nfds);
+    put(c, SB_R_ACK, 0, 0, 0, 0);
     put(c, SB_R_COMPLETE, 0, 0, 0, 0);
     if (reply) { put(to, SB_R_REPLY, body, len, fds, nfds); goto done; }
     /* nested call: it must go to the thread already waiting in this chain */
@@ -112,6 +113,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
     while (*p) p = &(*p)->next;
     *p = m; goto done;
 dead:
+    put(c, SB_R_ACK, 0, 0, 0, 0);
     put(c, SB_R_DEAD_REPLY, 0, 0, 0, 0);
 done:
     for (int i = 0; i < nfds; i++) close(fds[i]);
