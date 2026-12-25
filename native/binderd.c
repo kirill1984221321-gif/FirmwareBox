@@ -132,12 +132,25 @@ static void drop(struct conn *c) {
         }
     }
 }
+/* init would start these services under their own users (init.rc); SurfaceFlinger checks the caller's uid */
+static int service_uid(int pid, int uid) {
+    char path[64], cmd[4096];
+    snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return uid;
+    size_t n = fread(cmd, 1, sizeof cmd - 1, f); fclose(f);
+    for (size_t i = 0; i < n; i++) if (!cmd[i]) cmd[i] = ' ';
+    cmd[n] = 0;
+    if (strstr(cmd, "system/bin/bootanimation")) return 1003;   /* graphics */
+    if (strstr(cmd, "system/bin/mediaserver")) return 1013;     /* media */
+    return uid;
+}
 static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
     int fds[16], nf = h->nfds < 16 ? h->nfds : 16;
     if (nf > c->nfds) nf = c->nfds;
     memcpy(fds, c->fds, nf * sizeof(int)); memmove(c->fds, c->fds + nf, (c->nfds -= nf) * sizeof(int));
     switch (h->type) {
-    case SB_HELLO: c->pid = ((struct sb_hello *)b)->pid; c->uid = ((struct sb_hello *)b)->uid; put(c, SB_R_OK, 0, 0, 0, 0); break;
+    case SB_HELLO: c->pid = ((struct sb_hello *)b)->pid; c->uid = service_uid(c->pid, ((struct sb_hello *)b)->uid); put(c, SB_R_OK, 0, 0, 0, 0); break;
     case SB_SET_CTX_MGR: N[0] = (struct node){ c->pid, 0, 0 }; put(c, SB_R_OK, 0, 0, 0, 0); fprintf(stderr, "binderd: context manager pid %d\n", c->pid); break;
     case SB_TRANSACT: case SB_REPLY: transact(c, h->type == SB_REPLY, b, len, fds, nf); return;
     case SB_LOOPER: c->looper = *(int *)b != 2; break;

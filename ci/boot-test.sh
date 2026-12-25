@@ -11,7 +11,7 @@ sudo sysctl -qw vm.mmap_min_addr=4096
 BINDERD_TRACE=1 /tmp/binderd /tmp/b.sock >/tmp/bd.log 2>&1 &
 export GUEST_BINDER=/tmp/b.sock
 O="-L $R -E PATH=/system/bin -E LD_LIBRARY_PATH=/system/lib"
-script -qec "timeout -s KILL 90 qemu-arm $E32 $O $S/servicemanager" /tmp/sm.log >/dev/null 2>&1 &
+script -qec "timeout -s KILL 300 qemu-arm $E32 $O $S/servicemanager" /tmp/sm.log >/dev/null 2>&1 &
 sleep 8
 script -qec "timeout -s KILL 40 qemu-arm $E32 $O $S/service list" /tmp/svc.log >/dev/null 2>&1
 rc=$?
