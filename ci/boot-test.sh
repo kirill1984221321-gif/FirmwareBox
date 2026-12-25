@@ -36,6 +36,9 @@ grep -a -E "^(R0|R1|PSR)" /tmp/sf.log | head -5 >/tmp/reg.log
 echo "::notice::crash-regs%0A$(msg /tmp/reg.log)"
 tail -12 /tmp/bd.log >/tmp/bdt.log
 echo "::notice::crash-tx%0A$(msg /tmp/bdt.log)"
+grep -a -E "PC=|LR=|=0x" /tmp/sf.log >/tmp/bt.log
+python3 ci/symbolize.py /tmp/bt.log >/tmp/sym.log 2>&1
+echo "::notice::crash-sym%0A$(msg /tmp/sym.log)"
 echo "::notice::crash-sf%0A$(msg /tmp/sf.crash)"
 echo "::notice::crash-ba%0A$(msg /tmp/ba.crash)"
 echo "::notice::graphics surfaceflinger=$alive fb_nonzero_bytes=$pixels%0A$(msg /tmp/svc2.log)"
