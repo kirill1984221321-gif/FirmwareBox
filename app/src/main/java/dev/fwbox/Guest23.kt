@@ -13,6 +13,63 @@ object Guest23 {
     private const val SHA1 = "8537616a7add47cce24c60f18bc2429e3dc90ae3"
     private var running = false
 
+    var screen by androidx.compose.runtime.mutableStateOf<android.graphics.Bitmap?>(null)
+    var booted by androidx.compose.runtime.mutableStateOf(false)
+    private val procs = mutableListOf<Process>()
+
+    /** binderd, servicemanager, surfaceflinger, bootanimation; the screen is the file dev/graphics/fb0. */
+    fun boot(files: File, lib: File) {
+        if (booted || running) return
+        booted = true
+        thread {
+            runCatching {
+                val root = File(files, "guest23")
+                if (!File(root, ".ready2").exists()) prepare(root)
+                val engine = File(lib, "libqemu_senses32.so")
+                check(engine.exists()) { "This needs a 32-bit ARM phone" }
+                val logs = File(root, "dev/log").apply { mkdirs() }
+                listOf("main", "system", "events", "radio").forEach { File(logs, it).writeBytes(ByteArray(0)) }
+                val fb = File(root, "dev/graphics/fb0").apply { parentFile!!.mkdirs() }
+                java.io.RandomAccessFile(fb, "rw").use { it.setLength(0); it.setLength(768000) }
+                File(root, "system/lib/egl/egl.cfg").writeText("0 0 android\n")
+                File(root, "data").mkdirs(); val tmp = File(root, "tmp").apply { mkdirs() }
+                val sock = File(files, "binder.sock").path
+                procs += ProcessBuilder(File(lib, "libbinderd32.so").path, sock).redirectErrorStream(true)
+                    .redirectOutput(File(root, "binderd.log")).start()
+                Thread.sleep(300)
+                for ((name, pause) in listOf("servicemanager" to 2000L, "surfaceflinger" to 6000L, "bootanimation" to 0L)) {
+                    if (!booted) break
+                    val env = listOf("PATH=/system/bin", "LD_LIBRARY_PATH=/system/lib", "ANDROID_ROOT=/system",
+                        "ANDROID_DATA=/data", "ANDROID_ASSETS=/system/app", "ANDROID_BOOTLOGO=1")
+                    val b = ProcessBuilder(listOf(engine.path, "-L", root.path) + env.flatMap { listOf("-E", it) } + "${root.path}/system/bin/$name")
+                    b.environment()["GUEST_BINDER"] = sock; b.environment()["TMPDIR"] = tmp.path
+                    procs += b.redirectErrorStream(true).redirectOutput(File(root, "$name.log")).start()
+                    Vm.add("Started $name"); Thread.sleep(pause)
+                }
+                val bmp = android.graphics.Bitmap.createBitmap(480, 800, android.graphics.Bitmap.Config.RGB_565)
+                val bytes = ByteArray(768000)
+                while (booted) {
+                    java.io.RandomAccessFile(fb, "r").use { it.readFully(bytes) }
+                    bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes))
+                    screen = bmp.copy(android.graphics.Bitmap.Config.RGB_565, false)
+                    Thread.sleep(100)
+                }
+            }.onFailure { Vm.add("Android 2.3: $it") }
+            stop()
+        }
+    }
+
+    fun stop() { booted = false; synchronized(procs) { procs.forEach { it.destroy() }; procs.clear() } }
+
+    fun logcat(files: File) {
+        val record = Regex("([\\x02-\\x07])([ -~]{1,40})\u0000([^\u0000]*)\u0000")
+        listOf("main", "system").forEach { n ->
+            val f = File(files, "guest23/dev/log/$n")
+            if (f.exists()) record.findAll(f.readText(Charsets.ISO_8859_1)).toList().takeLast(60).forEach {
+                Vm.add("?.VDIWEF"[it.groupValues[1][0].code.coerceAtMost(7)] + "/" + it.groupValues[2] + ": " + it.groupValues[3].trim()) }
+        }
+    }
+
     fun run(files: File, lib: File) {
         if (running) return
         running = true

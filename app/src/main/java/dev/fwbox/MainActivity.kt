@@ -18,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource as str
 import androidx.compose.ui.text.font.FontFamily
@@ -200,6 +201,12 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 key(removed) { when (tab) {
                     0 -> {
+                        Guest23.screen?.takeIf { Guest23.booted }?.let {
+                            Image(it.asImageBitmap(), null, Modifier.width(288.dp).height(480.dp).background(Color.Black)) }
+                        Button({ if (Guest23.booted) Guest23.stop()
+                            else Guest23.boot(filesDir, File(applicationInfo.nativeLibraryDir)) }) {
+                            Text(if (Guest23.booted) "Stop Android 2.3" else "Boot Android 2.3") }
+                        OutlinedButton({ Guest23.logcat(filesDir); tab = 1 }) { Text("logcat") }
                         Device(skin, if (fw == null) str(R.string.nofw) else Vm.log.takeLast(900))
                         if (Vm.busy) { LinearProgressIndicator(); Text(str(R.string.working)) }
                         val on = Vm.process != null
