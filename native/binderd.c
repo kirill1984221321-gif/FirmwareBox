@@ -72,6 +72,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
     }
     x->sender_pid = (x->flags & TF_ONE_WAY) ? 0 : c->pid; x->sender_euid = c->uid;
     char *data = body + sizeof *x; uint64_t *off = (void *)(data + x->data_size);
+    int fdi = 0;
     for (unsigned i = 0; i < x->offsets_size / 8; i++) {
         uint64_t o; memcpy(&o, off + i, 8);
         if (o + 16 > x->data_size) goto dead;
@@ -89,7 +90,11 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
             }
         } else if (f->type == BINDER_TYPE_HANDLE || f->type == BINDER_TYPE_WEAK_HANDLE) {
             if ((n = node_of(c->pid, f->handle)) < 0) goto dead;
-        } else continue;   /* file descriptors travel beside the data */
+        } else {
+            /* the receiver expects an index into the descriptors sent beside the data */
+            if (f->type == BINDER_TYPE_FD) f->handle = fdi++;
+            continue;
+        }
         if (N[n].pid == pid) { f->type = weak ? BINDER_TYPE_WEAK_BINDER : BINDER_TYPE_BINDER; f->binder = N[n].ptr; f->cookie = N[n].cookie; }
         else { f->type = weak ? BINDER_TYPE_WEAK_HANDLE : BINDER_TYPE_HANDLE; f->handle = handle_for(pid, n); f->cookie = 0; }
     }
