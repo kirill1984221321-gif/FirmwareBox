@@ -6,7 +6,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
-import java.util.zip.ZipInputStream
 import kotlin.concurrent.thread
 
 /** Downloads Google's Android 2.3 emulator image and runs its sh and servicemanager. */
@@ -114,30 +113,32 @@ object Guest23 {
         Vm.add(if (done) "Exit code: ${p.waitFor()}" else "Still running after $seconds s (stopped)")
     }
 
-    private fun prepare(root: File) {
+    // one preparation at a time: both buttons (and Stop followed by Boot) can ask for it
+    @Synchronized private fun prepare(root: File) {
+        if (File(root, ".ready2").exists()) return
         root.deleteRecursively(); root.mkdirs()
-        val zip = File(root, "image.zip")
-        Vm.add("Downloading Android 2.3 from Google (65 MB)…")
-        val sha = MessageDigest.getInstance("SHA-1")
-        java.net.URL(URL_).openStream().use { i -> zip.outputStream().use { o ->
-            val b = ByteArray(1 shl 16)
-            while (true) { val n = i.read(b); if (n < 0) break; sha.update(b, 0, n); o.write(b, 0, n) }
-        } }
-        check(sha.digest().joinToString("") { "%02x".format(it) } == SHA1) { "Download is damaged" }
-        Vm.add("Unpacking…")
-        ZipInputStream(zip.inputStream().buffered()).use { z ->
-            while (true) {
-                val e = z.nextEntry ?: error("No system.img in the archive")
-                if (e.name.endsWith("system.img")) {
-                    val img = File(root, "system.img")
-                    sparseCopy(z, img)
-                    java.io.RandomAccessFile(img, "r").use { Ext4(it).extract(File(root, "system")) }
-                    img.delete()
-                    break
-                }
-            }
+        val zip = File(root.parentFile, "android23.zip")
+        if (!zip.exists() || sha1(zip) != SHA1) {
+            Vm.add("Downloading Android 2.3 from Google (65 MB)…")
+            val part = File(zip.path + ".part")
+            java.net.URL(URL_).openStream().use { i -> part.outputStream().use { i.copyTo(it) } }
+            check(sha1(part) == SHA1) { "Download is incomplete, press the button again" }
+            check(part.renameTo(zip))
         }
-        zip.delete(); File(root, ".ready2").createNewFile()
+        Vm.add("Unpacking…")
+        val img = File(root, "system.img")
+        java.util.zip.ZipFile(zip).use { z ->
+            val entry = z.entries().asSequence().first { it.name.endsWith("system.img") }
+            z.getInputStream(entry).use { sparseCopy(it, img) }
+        }
+        java.io.RandomAccessFile(img, "r").use { Ext4(it).extract(File(root, "system")) }
+        img.delete(); File(root, ".ready2").createNewFile()
+    }
+
+    private fun sha1(f: File): String {
+        val d = MessageDigest.getInstance("SHA-1"); val b = ByteArray(1 shl 16)
+        f.inputStream().use { while (true) { val n = it.read(b); if (n < 0) break; d.update(b, 0, n) } }
+        return d.digest().joinToString("") { "%02x".format(it) }
     }
 
     // the image is mostly zeros: skip those blocks instead of writing them

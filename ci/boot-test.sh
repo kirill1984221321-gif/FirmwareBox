@@ -31,13 +31,11 @@ script -qec "timeout -s KILL 30 qemu-arm $E32 $O $S/service list" /tmp/svc2.log 
 alive=$(pgrep -fc "bin/surfaceflinger"); pixels=$(tr -d '\0' <$R/dev/graphics/fb0 | wc -c)
 cat $R/dev/log/main $R/dev/log/system >/tmp/all.bin 2>/dev/null
 python3 ci/logcat.py /tmp/all.bin 400 | grep -v "Waiting for service" | tail -22 >/tmp/lc.log
+for n in sf ba; do grep -a -vE "^(R[0-9]|PSR)" /tmp/$n.log | grep -a -iE "qemu|signal|abort|fault|assert|error" | head -11 >/tmp/$n.crash; done
+echo "::notice::crash-sf%0A$(msg /tmp/sf.crash)"
+echo "::notice::crash-ba%0A$(msg /tmp/ba.crash)"
 echo "::notice::graphics surfaceflinger=$alive fb_nonzero_bytes=$pixels%0A$(msg /tmp/svc2.log)"
 python3 ci/logcat.py /tmp/all.bin 600 | grep -E "^[EWF]/" | grep -iE "heap|memory|ashmem|fd|boot|fatal" | head -14 >/tmp/err.log
-grep -ahE "binder:|ashmem|SIGSEGV" /tmp/sf.log /tmp/ba.log | grep -av strace | cut -c1-200 | head -10 >/tmp/shim.log
-echo "::notice::errors%0A$(sed 's/%/%25/g' /tmp/err.log | awk '{printf "%s%%0A", $0}')"
-grep -a -B3 -A3 "nfds=[1-9]\|offs=4 \|offs=8 " /tmp/bd.log | tail -16 >/tmp/tx.log
-echo "::notice::shim-tx%0A$(sed "s/%/%25/g" /tmp/tx.log | awk "{printf \"%s%%0A\", \$0}")"
-echo "::notice::shim%0A$(msg /tmp/shim.log)"
 echo "::notice::logcat%0A$(sed 's/%/%25/g' /tmp/lc.log | awk '{printf "%s%%0A", $0}')"
 pkill -9 -f libqemu_senses32; pkill binderd
 grep -q "Found [0-9]* services" /tmp/svc.log

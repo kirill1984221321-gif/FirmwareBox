@@ -1,0 +1,15 @@
+name: boot
+on:
+  push: { paths: [ci/boot-test.sh, native/binderd.c, .github/workflows/boot.yml] }
+jobs:
+  boot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          RUN=$(gh run list -w apk -s success -L1 --json databaseId -q '.[0].databaseId')
+          gh run download $RUN -n ae32 -D app/src/main
+          git clone -q --depth 1 https://github.com/Istratii-tech/SENSES.git /tmp/senses
+          sudo apt-get update -q && sudo apt-get install -yq qemu-user >/dev/null
+          bash ci/boot-test.sh
