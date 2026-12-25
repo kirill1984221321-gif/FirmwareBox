@@ -1,4 +1,6 @@
 package dev.fwbox
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder

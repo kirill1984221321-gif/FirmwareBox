@@ -8,7 +8,7 @@ R=/tmp/g; S=$R/system/bin; E32=$PWD/app/src/main/jniLibs/armeabi-v7a/libqemu_sen
 chmod +x "$E32"   # artifacts drop the executable bit
 gcc -O1 -Wall -I /tmp/senses/qemu/src native/binderd.c -o /tmp/binderd || exit 1
 sudo sysctl -qw vm.mmap_min_addr=4096
-/tmp/binderd /tmp/b.sock >/tmp/bd.log 2>&1 &
+BINDERD_TRACE=1 /tmp/binderd /tmp/b.sock >/tmp/bd.log 2>&1 &
 export GUEST_BINDER=/tmp/b.sock
 O="-L $R -E PATH=/system/bin -E LD_LIBRARY_PATH=/system/lib"
 script -qec "timeout -s KILL 90 qemu-arm $E32 $O $S/servicemanager" /tmp/sm.log >/dev/null 2>&1 &
@@ -35,6 +35,8 @@ echo "::notice::graphics surfaceflinger=$alive fb_nonzero_bytes=$pixels%0A$(msg 
 python3 ci/logcat.py /tmp/all.bin 600 | grep -E "^[EWF]/" | grep -iE "heap|memory|ashmem|fd|boot|fatal" | head -14 >/tmp/err.log
 grep -ahE "binder:|ashmem|SIGSEGV" /tmp/sf.log /tmp/ba.log | grep -av strace | cut -c1-200 | head -10 >/tmp/shim.log
 echo "::notice::errors%0A$(sed 's/%/%25/g' /tmp/err.log | awk '{printf "%s%%0A", $0}')"
+grep -a -B3 -A3 "nfds=[1-9]\|offs=4 \|offs=8 " /tmp/bd.log | tail -16 >/tmp/tx.log
+echo "::notice::shim-tx%0A$(sed "s/%/%25/g" /tmp/tx.log | awk "{printf \"%s%%0A\", \$0}")"
 echo "::notice::shim%0A$(msg /tmp/shim.log)"
 echo "::notice::logcat%0A$(sed 's/%/%25/g' /tmp/lc.log | awk '{printf "%s%%0A", $0}')"
 pkill -9 -f libqemu_senses32; pkill binderd

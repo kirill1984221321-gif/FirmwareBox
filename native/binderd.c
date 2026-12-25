@@ -93,6 +93,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
         if (N[n].pid == pid) { f->type = weak ? BINDER_TYPE_WEAK_BINDER : BINDER_TYPE_BINDER; f->binder = N[n].ptr; f->cookie = N[n].cookie; }
         else { f->type = weak ? BINDER_TYPE_WEAK_HANDLE : BINDER_TYPE_HANDLE; f->handle = handle_for(pid, n); f->cookie = 0; }
     }
+    if (getenv("BINDERD_TRACE")) fprintf(stderr, "%s %d>%d code=%u flags=%x len=%u offs=%u nfds=%d\n", reply ? "R" : "T", c->pid, pid, x->code, x->flags, (unsigned)x->data_size, (unsigned)x->offsets_size, nfds);
     put(c, SB_R_COMPLETE, 0, 0, 0, 0);
     if (reply) { put(to, SB_R_REPLY, body, len, fds, nfds); goto done; }
     /* nested call: it must go to the thread already waiting in this chain */
