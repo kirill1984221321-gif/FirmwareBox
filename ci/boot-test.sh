@@ -32,6 +32,10 @@ alive=$(pgrep -fc "bin/surfaceflinger"); pixels=$(tr -d '\0' <$R/dev/graphics/fb
 cat $R/dev/log/main $R/dev/log/system >/tmp/all.bin 2>/dev/null
 python3 ci/logcat.py /tmp/all.bin 400 | grep -v "Waiting for service" | tail -22 >/tmp/lc.log
 for n in sf ba; do grep -a -vE "^(R[0-9]|PSR)" /tmp/$n.log | grep -a -iE "qemu|signal|abort|fault|assert|error" | head -11 >/tmp/$n.crash; done
+grep -a -E "^(R0|R1|PSR)" /tmp/sf.log | head -5 >/tmp/reg.log
+echo "::notice::crash-regs%0A$(msg /tmp/reg.log)"
+tail -12 /tmp/bd.log >/tmp/bdt.log
+echo "::notice::crash-tx%0A$(msg /tmp/bdt.log)"
 echo "::notice::crash-sf%0A$(msg /tmp/sf.crash)"
 echo "::notice::crash-ba%0A$(msg /tmp/ba.crash)"
 echo "::notice::graphics surfaceflinger=$alive fb_nonzero_bytes=$pixels%0A$(msg /tmp/svc2.log)"
