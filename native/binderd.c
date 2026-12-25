@@ -211,7 +211,18 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
     }
     for (int i = 0; i < nf; i++) close(fds[i]);
 }
+/* "--socket NAME PATH command...": what init does for a service that declares a socket */
+static int with_socket(const char *name, const char *path, char **cmd) {
+    struct sockaddr_un a = { .sun_family = AF_UNIX }; strncpy(a.sun_path, path, sizeof a.sun_path - 1); unlink(path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (bind(fd, (void *)&a, sizeof a)) { perror("socket"); return 1; }
+    char var[96], value[16];
+    snprintf(var, sizeof var, "ANDROID_SOCKET_%s", name); snprintf(value, sizeof value, "%d", fd); setenv(var, value, 1);
+    execv(cmd[0], cmd);
+    perror("exec"); return 1;
+}
 int main(int argc, char **argv) {
+    if (argc > 4 && !strcmp(argv[1], "--socket")) return with_socket(argv[2], argv[3], argv + 4);
     if (argc < 2) return 2;
     signal(SIGPIPE, SIG_IGN);
     struct sockaddr_un a = { .sun_family = AF_UNIX }; strncpy(a.sun_path, argv[1], sizeof a.sun_path - 1); unlink(argv[1]);
