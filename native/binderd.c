@@ -1,5 +1,5 @@
 /* binderd for the SENSES qemu shim (GPL-2.0-or-later). Single thread, poll loop.
- * Simplified: references are never released, one-way calls are not serialised. */
+ * References are counted per node; one-way calls to a node are delivered one at a time. */
 #define _GNU_SOURCE
 #include <poll.h>
 #include <signal.h>
@@ -12,10 +12,10 @@
 #include "binder_proto.h"
 #define NC 1024
 #define NN 8192
-struct msg { struct msg *next; int pid, len, nfds, fds[16]; char b[]; };
-static struct conn { int fd, pid, uid, waiting, looper, depth, have, nfds, fds[64]; char *buf; int cap; struct conn *in[32]; } C[NC];
-static struct node { int pid; uint64_t ptr, cookie; } N[NN]; static int nn = 1;   /* node 0 = context manager */
-static struct link { struct link *next; int pid, node; uint64_t cookie; } *H[NN], *D;
+struct msg { struct msg *next; int type, pid, node, oneway, len, nfds, fds[16]; struct conn *from; char b[]; };
+static struct conn { int fd, pid, uid, waiting, looper, awaiting, async_node, depth, have, nfds, fds[64]; char *buf; int cap; struct conn *in[32]; } C[NC];
+static struct node { int pid; uint64_t ptr, cookie; int strong, weak, held_s, held_w, busy; } N[NN]; static int nn = 1;   /* node 0 = context manager */
+static struct link { struct link *next; int pid, node; uint64_t cookie; int s, w; } *H[NN], *D;
 static struct msg *Q;   /* work for any looper of a process */
 
 static void put(struct conn *c, int type, const void *body, int len, const int *fds, int nfds) {
@@ -42,18 +42,48 @@ static int node_of(int pid, uint32_t h) {
     for (struct link *l = H[pid % NN]; l; l = l->next) if (l->pid == pid && l->cookie == h) return l->node;
     return -1;
 }
+static void queue(int type, int pid, const void *body, int len) {
+    struct msg *m = calloc(1, sizeof *m + len), **p = &Q;
+    m->type = type; m->pid = pid; m->len = len; memcpy(m->b, body, len);
+    while (*p) p = &(*p)->next;
+    *p = m;
+}
+static void tell_owner(int n, int op) {
+    struct sb_ptr_cookie r = { .op = op, .ptr = N[n].ptr, .cookie = N[n].cookie };
+    queue(SB_R_REF, N[n].pid, &r, sizeof r);
+}
+/* drop what the owner holds once no other process references the node */
+static void settle(int n) {
+    if (n <= 0 || !N[n].pid) return;
+    if (N[n].strong <= 0 && N[n].held_s) { N[n].held_s = 0; tell_owner(n, SB_REF_RELEASE); }
+    if (N[n].strong <= 0 && N[n].weak <= 0 && N[n].held_w) { N[n].held_w = 0; tell_owner(n, SB_REF_DECREFS); N[n].ptr = 0; }
+}
+static struct link *link_of(int pid, uint32_t h) {
+    for (struct link *l = H[pid % NN]; l; l = l->next) if (l->pid == pid && l->cookie == h) return l;
+    return 0;
+}
+static void ref(int pid, uint32_t h, int strong, int delta) {
+    struct link *l = h ? link_of(pid, h) : 0;
+    if (!l || (delta < 0 && (strong ? l->s : l->w) <= 0)) return;
+    if (strong) { l->s += delta; N[l->node].strong += delta; } else { l->w += delta; N[l->node].weak += delta; }
+    if (delta < 0) settle(l->node);
+}
 static void deliver(struct conn *t, struct msg *m) {
-    if (t) { t->waiting = 0; put(t, m->len >= 0 ? SB_R_TRANSACTION : SB_R_DEAD_BINDER, m->b, abs(m->len), m->fds, m->nfds); }
+    put(t, m->type, m->b, m->len, m->fds, m->nfds);
     for (int i = 0; i < m->nfds; i++) close(m->fds[i]);
     free(m);
 }
 static void flush(void) {
     for (struct msg **p = &Q; *p;) {
-        struct conn *t = 0;
-        for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == (*p)->pid && C[i].waiting && C[i].looper) { t = &C[i]; break; }
-        if (!t) { p = &(*p)->next; continue; }
-        struct msg *m = *p; *p = m->next;
-        if (m->len > 0 && !(((struct sb_txn *)m->b)->flags & TF_ONE_WAY) && t->depth < 32) t->in[t->depth++] = *(struct conn **)(m->b + m->len);
+        struct msg *m = *p; struct conn *t = 0;
+        int call = m->type == SB_R_TRANSACTION;
+        if (!(call && m->oneway && N[m->node].busy))
+            /* like the driver: process work goes only to an idle looper, never to a thread awaiting a reply */
+            for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == m->pid && C[i].waiting && C[i].looper && !C[i].awaiting && !C[i].depth) { t = &C[i]; break; }
+        if (!t) { p = &m->next; continue; }
+        *p = m->next; t->waiting = 0;
+        if (call && m->oneway) { N[m->node].busy = 1; t->async_node = m->node + 1; }
+        else if (call && t->depth < 32) t->in[t->depth++] = m->from;
         deliver(t, m);
     }
 }
@@ -71,22 +101,25 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
     }
     x->sender_pid = (x->flags & TF_ONE_WAY) ? 0 : c->pid; x->sender_euid = c->uid;
     char *data = body + sizeof *x; uint64_t *off = (void *)(data + x->data_size);
-    int fdi = 0;
+    int fdi = 0, target = reply ? 0 : node_of(c->pid, x->handle);
     for (unsigned i = 0; i < x->offsets_size / 8; i++) {
         uint64_t o; memcpy(&o, off + i, 8);
         if (o + 16 > x->data_size) goto dead;
         struct flat_binder_object *f = (void *)(data + o);
         int weak = f->type == BINDER_TYPE_WEAK_BINDER || f->type == BINDER_TYPE_WEAK_HANDLE, n;
         if (f->type == BINDER_TYPE_BINDER || f->type == BINDER_TYPE_WEAK_BINDER) {
-            for (n = 1; n < nn; n++) if (N[n].pid == c->pid && N[n].ptr == f->binder) break;
+            for (n = 1; n < nn; n++) if (N[n].pid == c->pid && N[n].ptr && N[n].ptr == f->binder) break;
             if (n == nn) {
                 if (nn == NN) goto dead;
-                N[nn++] = (struct node){ c->pid, f->binder, f->cookie };
-                /* a weak binder gets only a weak reference, as in the kernel driver */
-                for (int op = SB_REF_INCREFS; op <= (weak ? SB_REF_INCREFS : SB_REF_ACQUIRE); op++) {
-                    struct sb_ptr_cookie r = { .op = op, .ptr = f->binder, .cookie = f->cookie };
-                    put(c, SB_R_REF, &r, sizeof r, 0, 0);
-                }
+                N[nn++] = (struct node){ .pid = c->pid, .ptr = f->binder, .cookie = f->cookie };
+            }
+            /* a weak binder gets only a weak reference; these must precede the ack */
+            for (int op = SB_REF_INCREFS; op <= (weak ? SB_REF_INCREFS : SB_REF_ACQUIRE); op++) {
+                int *held = op == SB_REF_INCREFS ? &N[n].held_w : &N[n].held_s;
+                if (*held) continue;
+                *held = 1;
+                struct sb_ptr_cookie r = { .op = op, .ptr = f->binder, .cookie = f->cookie };
+                put(c, SB_R_REF, &r, sizeof r, 0, 0);
             }
         } else if (f->type == BINDER_TYPE_HANDLE || f->type == BINDER_TYPE_WEAK_HANDLE) {
             if ((n = node_of(c->pid, f->handle)) < 0) goto dead;
@@ -96,19 +129,21 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
             continue;
         }
         if (N[n].pid == pid) { f->type = weak ? BINDER_TYPE_WEAK_BINDER : BINDER_TYPE_BINDER; f->binder = N[n].ptr; f->cookie = N[n].cookie; }
-        else { f->type = weak ? BINDER_TYPE_WEAK_HANDLE : BINDER_TYPE_HANDLE; f->handle = handle_for(pid, n); f->cookie = 0; }
+        else { f->type = weak ? BINDER_TYPE_WEAK_HANDLE : BINDER_TYPE_HANDLE; f->handle = handle_for(pid, n); f->cookie = 0; ref(pid, f->handle, !weak, 1); }
     }
     if (getenv("BINDERD_TRACE")) fprintf(stderr, "%s %d>%d code=%u flags=%x len=%u offs=%u nfds=%d\n", reply ? "R" : "T", c->pid, pid, x->code, x->flags, (unsigned)x->data_size, (unsigned)x->offsets_size, nfds);
     put(c, SB_R_ACK, 0, 0, 0, 0);
     put(c, SB_R_COMPLETE, 0, 0, 0, 0);
-    if (reply) { put(to, SB_R_REPLY, body, len, fds, nfds); goto done; }
+    if (reply) { if (to->awaiting) to->awaiting--; put(to, SB_R_REPLY, body, len, fds, nfds); goto done; }
+    if (!(x->flags & TF_ONE_WAY)) c->awaiting++;
     /* nested call: it must go to the thread already waiting in this chain */
     if (!(x->flags & TF_ONE_WAY))
         for (struct conn *w = c; w->depth && w->in[w->depth - 1]; w = w->in[w->depth - 1])
             if (w->in[w->depth - 1]->pid == pid) { to = w->in[w->depth - 1]; break; }
     if (to && to->depth < 32) { to->in[to->depth++] = c; put(to, SB_R_TRANSACTION, body, len, fds, nfds); goto done; }
-    struct msg *m = calloc(1, sizeof *m + len + sizeof c), **p = &Q;
-    m->pid = pid; m->len = len; memcpy(m->b, body, len); memcpy(m->b + len, &c, sizeof c);
+    struct msg *m = calloc(1, sizeof *m + len), **p = &Q;
+    m->type = SB_R_TRANSACTION; m->pid = pid; m->len = len; m->from = c; m->node = target;
+    m->oneway = x->flags & TF_ONE_WAY; memcpy(m->b, body, len);
     for (int i = 0; i < nfds && i < 16; i++) m->fds[m->nfds++] = dup(fds[i]);
     while (*p) p = &(*p)->next;
     *p = m; goto done;
@@ -121,14 +156,18 @@ done:
 static void drop(struct conn *c) {
     int pid = c->pid;
     close(c->fd); c->fd = -1; free(c->buf); c->buf = 0;
-    for (int i = 0; i < c->depth; i++) if (c->in[i]) put(c->in[i], SB_R_DEAD_REPLY, 0, 0, 0, 0);
+    for (int i = 0; i < c->depth; i++) if (c->in[i]) { if (c->in[i]->awaiting) c->in[i]->awaiting--; put(c->in[i], SB_R_DEAD_REPLY, 0, 0, 0, 0); }
     for (int i = 0; i < NC; i++) for (int k = 0; k < C[i].depth; k++) if (C[i].in[k] == c) C[i].in[k] = 0;
+    for (struct msg *m = Q; m; m = m->next) if (m->from == c) m->from = 0;
+    if (c->async_node) N[c->async_node - 1].busy = 0;
     for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == pid) return;
+    for (struct link *l = H[pid % NN]; l; l = l->next) if (l->pid == pid) {
+        N[l->node].strong -= l->s; N[l->node].weak -= l->w; l->s = l->w = 0; l->pid = -1; settle(l->node);
+    }
     for (int n = 0; n < nn; n++) if (pid && N[n].pid == pid) {
         N[n].pid = 0;
         for (struct link *d = D; d; d = d->next) if (d->node == n) {
-            struct msg *m = calloc(1, sizeof *m + 8); m->pid = d->pid; m->len = -8; memcpy(m->b, &d->cookie, 8);
-            m->next = Q; Q = m;
+            queue(SB_R_DEAD_BINDER, d->pid, &d->cookie, 8);
         }
     }
 }
@@ -162,6 +201,12 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         else if (d->op == 1) { for (struct link **p = &D; *p; p = &(*p)->next) if ((*p)->pid == c->pid && (*p)->cookie == d->cookie) { *p = (*p)->next; break; }
             put(c, SB_R_CLEAR_DEATH_DONE, &d->cookie, 8, 0, 0); }
         break; }
+    case SB_REF: {
+        struct sb_ref *r = (void *)b;
+        int strong = r->op == SB_REF_ACQUIRE || r->op == SB_REF_RELEASE || r->op == SB_REF_RELEASE_BUF;
+        ref(c->pid, r->handle, strong, r->op == SB_REF_INCREFS || r->op == SB_REF_ACQUIRE ? 1 : -1);
+        break; }
+    case SB_ASYNC_DONE: if (c->async_node) { N[c->async_node - 1].busy = 0; c->async_node = 0; } break;
     case SB_BYE: drop(c); break;
     }
     for (int i = 0; i < nf; i++) close(fds[i]);

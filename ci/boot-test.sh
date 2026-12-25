@@ -45,5 +45,12 @@ echo "::notice::crash-sf%0A$(msg /tmp/sf.crash)"
 echo "::notice::graphics surfaceflinger=$alive fb_nonzero_bytes=$pixels%0A$(msg /tmp/svc2.log)"
 python3 ci/logcat.py /tmp/all.bin 600 | grep -E "^[EWF]/" | grep -iE "heap|memory|ashmem|fd|boot|fatal" | head -14 >/tmp/err.log
 echo "::notice::logcat%0A$(sed 's/%/%25/g' /tmp/lc.log | awk '{printf "%s%%0A", $0}')"
+# next stage, reported only: zygote (Dalvik) with the framework classes
+mkdir -p $R/data/dalvik-cache; CP=/system/framework/core.jar:/system/framework/bouncycastle.jar:/system/framework/ext.jar:/system/framework/framework.jar:/system/framework/android.policy.jar:/system/framework/services.jar
+script -qec "timeout -s KILL 90 qemu-arm $E32 $O -E ANDROID_ROOT=/system -E ANDROID_DATA=/data -E BOOTCLASSPATH=$CP $S/app_process -Xzygote /system/bin --zygote --start-system-server" /tmp/zy.log >/dev/null 2>&1
+rc=$?; : >$R/dev/log/system
+python3 ci/logcat.py $R/dev/log/main 400 | grep -iE "zygote|dalvik|AndroidRuntime|^E/" | grep -v "Waiting for" | tail -12 >/tmp/zl.log
+grep -a -iE "signal|SIGSEGV|error" /tmp/zy.log | head -4 >>/tmp/zl.log
+echo "::notice::zygote rc=$rc%0A$(sed 's/%/%25/g' /tmp/zl.log | awk '{printf "%s%%0A", $0}')"
 pkill -9 -f libqemu_senses32; pkill binderd
 grep -q "Found [0-9]* services" /tmp/svc.log
