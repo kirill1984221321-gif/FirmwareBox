@@ -17,30 +17,25 @@ script -qec "timeout -s KILL 40 qemu-arm $E32 $O $S/service list" /tmp/svc.log >
 rc=$?
 msg() { tr -cd '\11\12\40-\176' <$1 | grep -v '^Script ' | head -12 | cut -c1-150 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'; }
 echo "::notice::service list rc=$rc%0A$(msg /tmp/svc.log)"
-echo "::notice::servicemanager%0A$(msg /tmp/sm.log)"
-echo "::notice::binderd%0A$(msg /tmp/bd.log)"
 # graphics stage (reported, not yet required): software SurfaceFlinger draws into a plain file
 mkdir -p $R/dev/log $R/dev/graphics; for f in main system events radio; do : >$R/dev/log/$f; done
 truncate -s 768000 $R/dev/graphics/fb0
 echo "0 0 android" >$R/system/lib/egl/egl.cfg   # software OpenGL instead of the SDK emulator host GPU
 echo "::notice::egl libs: $(ls $R/system/lib/egl | tr "\n" " ")"
 run() { script -qec "timeout -s KILL $1 qemu-arm $E32 $O -E ANDROID_ROOT=/system -E ANDROID_DATA=/data -E ANDROID_ASSETS=/system/app -E ANDROID_BOOTLOGO=1 -E EXTERNAL_STORAGE=/mnt/sdcard -E ASEC_MOUNTPOINT=/mnt/asec $S/$2" /tmp/$3.log >/dev/null 2>&1 & }
-run 100 surfaceflinger sf; sleep 30
-run 60 bootanimation ba; sleep 40
+run 170 surfaceflinger sf; sleep 30
+run 130 bootanimation ba; sleep 100
+echo "::notice::anim alive=$(pgrep -fc bin/bootanimation) bytes=$(tr -d '\\0' <$R/dev/graphics/fb0 | wc -c) zips: $(ls $R/system/media 2>&1 | tr '\n' ' ') assets: $(unzip -l $R/system/framework/framework-res.apk 2>/dev/null | grep -c android-logo)%0A$(msg /tmp/ba.log)"
 script -qec "timeout -s KILL 30 qemu-arm $E32 $O $S/service list" /tmp/svc2.log >/dev/null 2>&1
 alive=$(pgrep -fc "bin/surfaceflinger"); pixels=$(tr -d '\0' <$R/dev/graphics/fb0 | wc -c)
 cat $R/dev/log/main $R/dev/log/system >/tmp/all.bin 2>/dev/null
 python3 ci/logcat.py /tmp/all.bin 400 | grep -v "Waiting for service" | tail -22 >/tmp/lc.log
 for n in sf ba; do grep -a -vE "^(R[0-9]|PSR)" /tmp/$n.log | grep -a -iE "qemu|signal|abort|fault|assert|error" | head -11 >/tmp/$n.crash; done
 grep -a -E "^(R0|R1|PSR)" /tmp/sf.log | head -5 >/tmp/reg.log
-echo "::notice::crash-regs%0A$(msg /tmp/reg.log)"
 tail -12 /tmp/bd.log >/tmp/bdt.log
-echo "::notice::crash-tx%0A$(msg /tmp/bdt.log)"
 grep -a -E "PC=|LR=|=0x" /tmp/sf.log >/tmp/bt.log
 python3 ci/symbolize.py /tmp/bt.log >/tmp/sym.log 2>&1
-echo "::notice::crash-sym%0A$(msg /tmp/sym.log)"
 echo "::notice::crash-sf%0A$(msg /tmp/sf.crash)"
-echo "::notice::crash-ba%0A$(msg /tmp/ba.crash)"
 echo "::notice::graphics surfaceflinger=$alive fb_nonzero_bytes=$pixels%0A$(msg /tmp/svc2.log)"
 python3 ci/logcat.py /tmp/all.bin 600 | grep -E "^[EWF]/" | grep -iE "heap|memory|ashmem|fd|boot|fatal" | head -14 >/tmp/err.log
 echo "::notice::logcat%0A$(sed 's/%/%25/g' /tmp/lc.log | awk '{printf "%s%%0A", $0}')"
