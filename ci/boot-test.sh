@@ -24,8 +24,14 @@ echo "0 0 android" >$R/system/lib/egl/egl.cfg   # software OpenGL instead of the
 echo "::notice::egl libs: $(ls $R/system/lib/egl | tr "\n" " ")"
 run() { script -qec "timeout -s KILL $1 qemu-arm $E32 $O -E ANDROID_ROOT=/system -E ANDROID_DATA=/data -E ANDROID_ASSETS=/system/app -E ANDROID_BOOTLOGO=1 -E EXTERNAL_STORAGE=/mnt/sdcard -E ASEC_MOUNTPOINT=/mnt/asec $S/$2" /tmp/$3.log >/dev/null 2>&1 & }
 run 170 surfaceflinger sf; sleep 30
-run 130 bootanimation ba; sleep 100
-echo "::notice::anim alive=$(pgrep -fc bin/bootanimation) bytes=$(tr -d '\\0' <$R/dev/graphics/fb0 | wc -c) zips: $(ls $R/system/media 2>&1 | tr '\n' ' ') assets: $(unzip -l $R/system/framework/framework-res.apk 2>/dev/null | grep -c android-logo)%0A$(msg /tmp/ba.log)"
+run 130 bootanimation ba
+: >/tmp/sums; best=0
+for i in $(seq 1 20); do sleep 5
+  md5sum <$R/dev/graphics/fb0 >>/tmp/sums
+  n=$(tr -d '\0' <$R/dev/graphics/fb0 | wc -c); [ $n -gt $best ] && best=$n && cp $R/dev/graphics/fb0 /tmp/best.fb
+done
+echo "::notice::frames different=$(sort -u /tmp/sums | wc -l) of 20, best_nonzero=$best"
+[ -f /tmp/best.fb ] && echo "::notice::shot $(python3 ci/shot.py /tmp/best.fb)"
 script -qec "timeout -s KILL 30 qemu-arm $E32 $O $S/service list" /tmp/svc2.log >/dev/null 2>&1
 alive=$(pgrep -fc "bin/surfaceflinger"); pixels=$(tr -d '\0' <$R/dev/graphics/fb0 | wc -c)
 cat $R/dev/log/main $R/dev/log/system >/tmp/all.bin 2>/dev/null
