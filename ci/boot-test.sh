@@ -21,7 +21,6 @@ echo "::notice::service list rc=$rc%0A$(msg /tmp/svc.log)"
 mkdir -p $R/dev/log $R/dev/graphics; for f in main system events radio; do : >$R/dev/log/$f; done
 truncate -s 768000 $R/dev/graphics/fb0
 echo "0 0 android" >$R/system/lib/egl/egl.cfg   # software OpenGL instead of the SDK emulator host GPU
-echo "::notice::egl libs: $(ls $R/system/lib/egl | tr "\n" " ")"
 # init.rc and default.prop live in the ramdisk of the same image
 python3 - <<'P'
 import gzip, io, urllib.request, zipfile
@@ -61,6 +60,8 @@ python3 ci/symbolize.py /tmp/bt.log >/tmp/sym.log 2>&1
 echo "::notice::graphics surfaceflinger=$alive fb_nonzero_bytes=$pixels%0A$(msg /tmp/svc2.log)"
 python3 ci/logcat.py /tmp/all.bin 600 | grep -E "^[EWF]/" | grep -iE "heap|memory|ashmem|fd|boot|fatal" | head -14 >/tmp/err.log
 grep -a "^init:" /tmp/init.log | head -14 >/tmp/i.log
+for n in surfaceflinger zygote; do grep -a -vE "^(R[0-9]|PSR)" $R/$n.log | grep -av "^$" | head -9 | sed "s/^/$n: /"; done >/tmp/s.log 2>&1
+echo "::notice::svclog%0A$(msg /tmp/s.log)"
 echo "::notice::init%0A$(msg /tmp/i.log)"
 python3 ci/logcat.py $R/dev/log/main 3000 | grep -iE "^[EF]/|AndroidRuntime|SystemServer|ActivityManager: (Start|System)|Exception|boot_progress|Launcher" | grep -vE "Waiting for|tty0|fb_sleep" | head -12 >/tmp/zl.log
 echo "::notice::system_server%0A$(sed 's/%/%25/g' /tmp/zl.log | awk '{printf "%s%%0A", $0}')"
