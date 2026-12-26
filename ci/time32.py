@@ -1,0 +1,73 @@
+# QEMU 8.2 on a 32-bit host with 64-bit time_t (musl 1.2): use the old syscalls with old structures,
+# so that kernels before 5.1 work and sub-second timeouts are not lost.
+p = 'linux-user/syscall.c'; s = open(p).read()
+def sub(a, b, n):
+    global s
+    assert s.count(a) == n, (a, s.count(a)); s = s.replace(a, b)
+# futex: never futex_time64; convert the timeout only for the operations that have one (others pass a number)
+sub('if (sizeof(timeout->tv_sec) == 8) {', 'if (0) {', 2)
+sub('return sys_futex(uaddr, op, val, timeout, uaddr2, val3);\n#endif\n#endif /* HOST', 'long o[2];\n    return sys_futex(uaddr, op, val, old_ts(op, timeout, o), uaddr2, val3);\n#endif\n#endif /* HOST', 1)
+sub('return get_errno(safe_futex(uaddr, op, val, timeout, uaddr2, val3));\n#endif\n#endif /* HOST', 'long o[2];\n    return get_errno(safe_futex(uaddr, op, val, old_ts(op, timeout, o), uaddr2, val3));\n#endif\n#endif /* HOST', 1)
+sub('static int do_sys_futex(', '''static const struct timespec *old_ts(int op, const struct timespec *t, long o[2])
+{
+    int c = op & 127;   /* WAIT, LOCK_PI, WAIT_BITSET, WAIT_REQUEUE_PI */
+    if (!t || (c != 0 && c != 6 && c != 9 && c != 11)) {
+        return t;
+    }
+    o[0] = t->tv_sec > 0x7fffffff ? 0x7fffffff : t->tv_sec; o[1] = t->tv_nsec;
+    return (const struct timespec *)o;
+}
+
+static int do_sys_futex(''', 1)
+# sleeps and polls: these already use the old syscall numbers, but passed the new structure
+sub('#define safe_ioctl(...) safe_syscall(__NR_ioctl, __VA_ARGS__)\n', '''#define safe_ioctl(...) safe_syscall(__NR_ioctl, __VA_ARGS__)
+
+static inline void to_old(const struct timespec *t, long o[2])
+{
+    o[0] = t->tv_sec > 0x7fffffff ? 0x7fffffff : t->tv_sec; o[1] = t->tv_nsec;
+}
+static inline void from_old(struct timespec *t, const long o[2])
+{
+    t->tv_sec = o[0]; t->tv_nsec = o[1];
+}
+#define OLD_SLEEP(call, req, rem) do { long q[2], r[2] = { 0, 0 }; int ret; to_old(req, q); \\
+    ret = call; if (rem) { from_old(rem, r); } return ret; } while (0)
+#if defined(TARGET_NR_nanosleep)
+static inline int old_nanosleep(const struct timespec *req, struct timespec *rem)
+{
+    OLD_SLEEP(safe_nanosleep((void *)q, rem ? (void *)r : NULL), req, rem);
+}
+#define safe_nanosleep old_nanosleep
+#endif
+#if defined(TARGET_NR_clock_nanosleep) || defined(TARGET_NR_clock_nanosleep_time64)
+static inline int old_clock_nanosleep(clockid_t c, int f, const struct timespec *req, struct timespec *rem)
+{
+    OLD_SLEEP(safe_clock_nanosleep(c, f, (void *)q, rem ? (void *)r : NULL), req, rem);
+}
+#define safe_clock_nanosleep old_clock_nanosleep
+#endif
+#if defined(TARGET_NR_ppoll) || defined(TARGET_NR_ppoll_time64)
+static inline int old_ppoll(struct pollfd *fds, unsigned n, struct timespec *t, const sigset_t *m, size_t z)
+{
+    long o[2]; int ret;
+    if (t) { to_old(t, o); }
+    ret = safe_ppoll(fds, n, t ? (void *)o : NULL, (void *)m, z);
+    if (t) { from_old(t, o); }
+    return ret;
+}
+#define safe_ppoll old_ppoll
+#endif
+#if defined(TARGET_NR_select) || defined(TARGET_NR__newselect) || \\
+    defined(TARGET_NR_pselect6) || defined(TARGET_NR_pselect6_time64)
+static inline int old_pselect6(int n, fd_set *r, fd_set *w, fd_set *e, struct timespec *t, void *sig)
+{
+    long o[2]; int ret;
+    if (t) { to_old(t, o); }
+    ret = safe_pselect6(n, r, w, e, t ? (void *)o : NULL, sig);
+    if (t) { from_old(t, o); }
+    return ret;
+}
+#define safe_pselect6 old_pselect6
+#endif
+''', 1)
+open(p, 'w').write(s)

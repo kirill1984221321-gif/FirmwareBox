@@ -105,6 +105,7 @@ int main(int argc, char **argv) {
     A = mmap(0, 32768, PROT_READ | PROT_WRITE, MAP_SHARED, area_fd, 0);
     A->magic = 0x504f5250; A->version = 0x45434f76;
     setenv("PATH", "/system/bin", 1); setenv("LD_LIBRARY_PATH", "/system/lib", 1);
+    setprop("ro.kernel.android.checkjni", "0");
     props("default.prop"); rc("init.rc"); rc("init.goldfish.rc"); props("system/build.prop");
     snprintf(path, sizeof path, "%s/dev/creds", root); mkdir(path, 0700); setenv("GUEST_CREDS", path, 1);
     int ps = listen_at("property_service");

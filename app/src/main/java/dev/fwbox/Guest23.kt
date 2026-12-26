@@ -39,7 +39,7 @@ object Guest23 {
                     .redirectOutput(File(root, "binderd.log")).start()
                 Thread.sleep(300)
                 val init = ProcessBuilder(File(lib, "libinit32.so").path, root.path, engine.path, "servicemanager", "zygote")
-                init.environment().apply { put("GUEST_BINDER", sock); put("TMPDIR", tmp.path); put("INIT_QUIT_ON_EOF", "1"); put("INIT_STRACE", "zygote") }
+                init.environment().apply { put("GUEST_BINDER", sock); put("TMPDIR", tmp.path); put("INIT_QUIT_ON_EOF", "1") }
                 val p = init.redirectErrorStream(true).redirectOutput(File(root, "init.log")).start()
                 procs += p; input = p.outputStream
                 Vm.add("Android 2.3 is booting; the first start takes several minutes")

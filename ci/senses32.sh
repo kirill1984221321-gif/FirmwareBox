@@ -18,6 +18,7 @@ for f in tr-\>data.ptr.buffer tr-\>data.ptr.offsets bwr-\>write_buffer bwr-\>rea
   grep -q "(uintptr_t)$(echo "$f" | tr -d '\\')" $B || { echo "error: $f not found"; exit 1; }
   sed -i "s/(uintptr_t)$f/(uintptr_t)g2h_untagged($f)/g" $B
 done
+python3 $W/ci/time32.py
 export PKG_CONFIG=pkg-config PKG_CONFIG_LIBDIR=$S/usr/lib/pkgconfig PKG_CONFIG_SYSROOT_DIR=$S
 ./configure --cross-prefix=llvm- --cc="clang --target=armv7-alpine-linux-musleabihf --sysroot=$S" --host-cc=gcc --static --disable-pie --target-list=arm-linux-user --disable-system --disable-tools --without-default-features --disable-werror --extra-cflags=-O3 --extra-ldflags=-fuse-ld=lld
 ninja -C build qemu-arm
