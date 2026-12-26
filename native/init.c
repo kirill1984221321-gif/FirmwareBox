@@ -1,0 +1,116 @@
+/* init for the 2.3 guest: real init.rc / default.prop / build.prop, virtual users, property area.
+ * usage: init ROOT ENGINE service...   (GPL-2.0-or-later) */
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <linux/futex.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+struct info { char name[32]; volatile uint32_t serial; char value[92]; };
+struct area { volatile uint32_t count, serial; uint32_t magic, version, reserved[4], toc[247]; };
+static struct area *A; static int area_fd; static const char *root, *engine;
+static struct svc { char name[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started; char groups[128]; } S[64]; static int ns;
+
+static void setprop(const char *k, const char *v) {
+    if (strlen(k) >= 32 || strlen(v) >= 92) return;
+    struct info *p = (void *)((char *)A + 1024); uint32_t i;
+    for (i = 0; i < A->count; i++) if (!strcmp(p[i].name, k)) break;
+    if (i == 247 || (i < A->count && !strncmp(k, "ro.", 3))) return;   /* ro.* is write-once */
+    strcpy(p[i].name, k); strcpy(p[i].value, v); p[i].serial = strlen(v) << 24 | ((p[i].serial + 2) & 0xffffff);
+    if (i == A->count) { A->toc[i] = strlen(k) << 24 | (1024 + i * sizeof *p); A->count++; }
+    A->serial++; syscall(SYS_futex, &A->serial, FUTEX_WAKE, 1000, 0, 0, 0);
+}
+static int aid(const char *n) {
+    static const struct { const char *n; int id; } t[] = { {"root",0},{"system",1000},{"radio",1001},{"bluetooth",1002},{"graphics",1003},{"input",1004},
+        {"audio",1005},{"camera",1006},{"log",1007},{"compass",1008},{"mount",1009},{"wifi",1010},{"adb",1011},{"install",1012},{"media",1013},{"dhcp",1014},
+        {"sdcard_rw",1015},{"vpn",1016},{"keystore",1017},{"shell",2000},{"cache",2001},{"diag",2002},{"net_bt_admin",3001},{"net_bt",3002},{"inet",3003},
+        {"net_raw",3004},{"net_admin",3005},{"misc",9998},{"nobody",9999} };
+    for (unsigned i = 0; i < sizeof t / sizeof *t; i++) if (!strcmp(n, t[i].n)) return t[i].id;
+    return atoi(n);
+}
+static FILE *guest_file(const char *rel) { char p[1024]; snprintf(p, sizeof p, "%s/%s", root, rel); return fopen(p, "r"); }
+static void props(const char *rel) {
+    FILE *f = guest_file(rel); char l[512];
+    while (f && fgets(l, sizeof l, f)) { l[strcspn(l, "\r\n")] = 0; char *e = strchr(l, '='); if (l[0] != '#' && e) { *e = 0; setprop(l, e + 1); } }
+    if (f) fclose(f);
+}
+static void rc(const char *rel) {
+    FILE *f = guest_file(rel); char l[1024]; struct svc *s = 0; int action = 0;
+    while (f && fgets(l, sizeof l, f)) {
+        char *w[24]; int n = 0;
+        for (char *t = strtok(l, " \t\r\n"); t && n < 23; t = strtok(0, " \t\r\n")) w[n++] = t;
+        if (!n || w[0][0] == '#') continue;
+        if (!strcmp(w[0], "on")) { s = 0; action = n > 1 && strncmp(w[1], "property:", 9); }
+        else if (!strcmp(w[0], "service") && n > 2 && ns < 64) {
+            s = &S[ns++]; action = 0; snprintf(s->name, sizeof s->name, "%s", w[1]);
+            for (int i = 2; i < n; i++) s->argv[s->argc++] = strdup(w[i]);
+        } else if (s && !strcmp(w[0], "user") && n > 1) s->uid = aid(w[1]);
+        else if (s && !strcmp(w[0], "group") && n > 1) { s->gid = aid(w[1]);
+            for (int i = 2; i < n; i++) sprintf(s->groups + strlen(s->groups), "%s%d", i > 2 ? "," : "", aid(w[i])); }
+        else if (s && !strcmp(w[0], "socket") && n > 1 && s->nsock < 4) s->sock[s->nsock++] = strdup(w[1]);
+        else if (s && !strcmp(w[0], "setenv") && n > 2 && s->nenv < 8) asprintf(&s->env[s->nenv++], "%s=%s", w[1], w[2]);
+        else if (action && !strcmp(w[0], "setprop") && n > 2 && w[2][0] != '$') setprop(w[1], w[2]);
+        else if (action && !strcmp(w[0], "export") && n > 2) setenv(w[1], w[2], 1);
+    }
+    if (f) fclose(f);
+}
+static int listen_at(const char *name) {
+    struct sockaddr_un a = { .sun_family = AF_UNIX }; snprintf(a.sun_path, sizeof a.sun_path, "%s/dev/socket/%s", root, name); unlink(a.sun_path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (bind(fd, (void *)&a, sizeof a) || listen(fd, 16)) { perror(name); return -1; }
+    return fd;
+}
+static void start(const char *name) {
+    struct svc *s = 0;
+    for (int i = 0; i < ns; i++) if (!strcmp(S[i].name, name)) s = &S[i];
+    if (!s) { if (ns == 64) return; s = &S[ns++]; snprintf(s->name, sizeof s->name, "%s", name); asprintf(&s->argv[s->argc++], "/system/bin/%s", name); }
+    if (s->started) return;
+    s->started = 1;
+    fprintf(stderr, "init: start %s uid=%d gid=%d sockets=%d\n", name, s->uid, s->gid, s->nsock);
+    if (fork()) return;
+    char v[1200], k[96], *av[32]; int n = 0;
+    for (int i = 0; i < s->nsock; i++) { int fd = listen_at(s->sock[i]); snprintf(k, sizeof k, "ANDROID_SOCKET_%s", s->sock[i]); sprintf(v, "%d", fd); setenv(k, v, 1); }
+    for (int i = 0; i < s->nenv; i++) putenv(s->env[i]);
+    sprintf(v, "%d", s->uid); setenv("GUEST_UID", v, 1); sprintf(v, "%d", s->gid); setenv("GUEST_GID", v, 1);
+    setenv("GUEST_GROUPS", s->groups, 1); setenv("GUEST_FWINIT", "1", 1);
+    sprintf(v, "%d,%d", area_fd, 32768); setenv("ANDROID_PROPERTY_WORKSPACE", v, 1);
+    snprintf(v, sizeof v, "%s/%s.log", root, name);
+    int log = open(v, O_WRONLY | O_CREAT | O_TRUNC, 0600); dup2(log, 1); dup2(log, 2);
+    av[n++] = (char *)engine; av[n++] = "-L"; av[n++] = (char *)root;
+    asprintf(&av[n++], "%s%s", root, s->argv[0]);
+    for (int i = 1; i < s->argc; i++) av[n++] = s->argv[i];
+    av[n] = 0; execv(engine, av); perror("exec"); _exit(127);
+}
+int main(int argc, char **argv) {
+    if (argc < 4) return 2;
+    root = argv[1]; engine = argv[2];
+    char path[1024];
+    snprintf(path, sizeof path, "%s/dev", root); mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/dev/socket", root); mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/dev/__properties__", root);
+    area_fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    if (area_fd < 0 || ftruncate(area_fd, 32768)) return 1;
+    A = mmap(0, 32768, PROT_READ | PROT_WRITE, MAP_SHARED, area_fd, 0);
+    A->magic = 0x504f5250; A->version = 0x45434f76;
+    setenv("PATH", "/system/bin", 1); setenv("LD_LIBRARY_PATH", "/system/lib", 1);
+    props("default.prop"); rc("init.rc"); rc("init.goldfish.rc"); props("system/build.prop");
+    int ps = listen_at("property_service");
+    fprintf(stderr, "init: %u properties, %d services\n", A->count, ns);
+    for (int i = 3; i < argc; i++) { start(argv[i]); sleep(i == 3 ? 3 : 15); }
+    for (;;) {
+        int c = accept(ps, 0, 0); if (c < 0) continue;
+        struct { uint32_t cmd; char name[32], value[92]; } m;
+        if (recv(c, &m, sizeof m, MSG_WAITALL) == sizeof m && m.cmd == 1) {
+            m.name[31] = m.value[91] = 0; fprintf(stderr, "init: set %s=%s\n", m.name, m.value);
+            if (!strcmp(m.name, "ctl.start")) start(m.value); else if (strncmp(m.name, "ctl.", 4)) setprop(m.name, m.value);
+        }
+        close(c);
+    }
+}

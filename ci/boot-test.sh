@@ -22,11 +22,28 @@ mkdir -p $R/dev/log $R/dev/graphics; for f in main system events radio; do : >$R
 truncate -s 768000 $R/dev/graphics/fb0
 echo "0 0 android" >$R/system/lib/egl/egl.cfg   # software OpenGL instead of the SDK emulator host GPU
 echo "::notice::egl libs: $(ls $R/system/lib/egl | tr "\n" " ")"
-run() { script -qec "timeout -s KILL $1 qemu-arm $E32 $O -E ANDROID_ROOT=/system -E ANDROID_DATA=/data -E ANDROID_ASSETS=/system/app -E ANDROID_BOOTLOGO=1 -E EXTERNAL_STORAGE=/mnt/sdcard -E ASEC_MOUNTPOINT=/mnt/asec $S/$2" /tmp/$3.log >/dev/null 2>&1 & }
-run 170 surfaceflinger sf; sleep 30
-run 130 bootanimation ba
+# init.rc and default.prop live in the ramdisk of the same image
+python3 - <<'P'
+import gzip, io, urllib.request, zipfile
+z = zipfile.ZipFile(io.BytesIO(urllib.request.urlopen('https://dl.google.com/android/repository/sys-img/android/armeabi-v7a-10_r05.zip').read()))
+d = gzip.decompress(z.read(next(n for n in z.namelist() if n.endswith('ramdisk.img')))); o = 0
+while d[o:o+6] == b'070701':
+    size, ns = int(d[o+54:o+62], 16), int(d[o+94:o+102], 16); name = d[o+110:o+109+ns].decode()
+    start = (o + 110 + ns + 3) & ~3
+    if name in ('init.rc', 'init.goldfish.rc', 'default.prop'): open('/tmp/g/' + name, 'wb').write(d[start:start+size])
+    if name == 'TRAILER!!!': break
+    o = (start + size + 3) & ~3
+P
+NDKBIN=$(ls -d $ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin)
+$NDKBIN/clang --target=armv7a-linux-androideabi21 -static -O1 ci/futex.c -o $R/futex-test
+script -qec "timeout -s KILL 60 qemu-arm $E32 -L $R $R/futex-test" /tmp/fx.log >/dev/null 2>&1
+echo "::notice::futex%0A$(msg /tmp/fx.log)"
+gcc -O1 -Wall native/init.c -o /tmp/init || exit 1
+printf '#!/bin/sh\nexec qemu-arm %s "$@"\n' $E32 >/tmp/engine; chmod +x /tmp/engine
+timeout -s KILL 260 /tmp/init $R /tmp/engine surfaceflinger zygote >/tmp/init.log 2>&1 &
+sleep 45
 : >/tmp/sums; best=0
-for i in $(seq 1 20); do sleep 5
+for i in $(seq 1 30); do sleep 5
   md5sum <$R/dev/graphics/fb0 >>/tmp/sums
   n=$(tr -d '\0' <$R/dev/graphics/fb0 | wc -c); [ $n -gt $best ] && best=$n && cp $R/dev/graphics/fb0 /tmp/best.fb
 done
@@ -41,16 +58,11 @@ grep -a -E "^(R0|R1|PSR)" /tmp/sf.log | head -5 >/tmp/reg.log
 tail -12 /tmp/bd.log >/tmp/bdt.log
 grep -a -E "PC=|LR=|=0x" /tmp/sf.log >/tmp/bt.log
 python3 ci/symbolize.py /tmp/bt.log >/tmp/sym.log 2>&1
-echo "::notice::crash-sf%0A$(msg /tmp/sf.crash)"
 echo "::notice::graphics surfaceflinger=$alive fb_nonzero_bytes=$pixels%0A$(msg /tmp/svc2.log)"
 python3 ci/logcat.py /tmp/all.bin 600 | grep -E "^[EWF]/" | grep -iE "heap|memory|ashmem|fd|boot|fatal" | head -14 >/tmp/err.log
-echo "::notice::logcat%0A$(sed 's/%/%25/g' /tmp/lc.log | awk '{printf "%s%%0A", $0}')"
-# next stage, reported only: zygote (Dalvik) with the framework classes
-mkdir -p $R/data/dalvik-cache; CP=/system/framework/core.jar:/system/framework/bouncycastle.jar:/system/framework/ext.jar:/system/framework/framework.jar:/system/framework/android.policy.jar:/system/framework/services.jar
-/tmp/binderd --socket zygote /tmp/zygote.sock /usr/bin/script -qec "timeout -s KILL 150 qemu-arm $E32 $O -E ANDROID_ROOT=/system -E ANDROID_DATA=/data -E BOOTCLASSPATH=$CP $S/app_process -Xzygote /system/bin --zygote --start-system-server" /tmp/zy.log >/dev/null 2>&1
-rc=$?; : >$R/dev/log/system
-python3 ci/logcat.py $R/dev/log/main 400 | grep -iE "zygote|AndroidRuntime|SystemServer|system_server|sysproc|ActivityManager|PackageManager|^E/|^F/" | grep -vE "Waiting for|tty0|fb_sleep" | tail -16 >/tmp/zl.log
-grep -a -iE "signal|SIGSEGV|error" /tmp/zy.log | head -4 >>/tmp/zl.log
-echo "::notice::zygote rc=$rc%0A$(sed 's/%/%25/g' /tmp/zl.log | awk '{printf "%s%%0A", $0}')"
+grep -a "^init:" /tmp/init.log | head -14 >/tmp/i.log
+echo "::notice::init%0A$(msg /tmp/i.log)"
+python3 ci/logcat.py $R/dev/log/main 3000 | grep -iE "^[EF]/|AndroidRuntime|SystemServer|ActivityManager: (Start|System)|Exception|boot_progress|Launcher" | grep -vE "Waiting for|tty0|fb_sleep" | head -12 >/tmp/zl.log
+echo "::notice::system_server%0A$(sed 's/%/%25/g' /tmp/zl.log | awk '{printf "%s%%0A", $0}')"
 pkill -9 -f libqemu_senses32; pkill binderd
 grep -q "Found [0-9]* services" /tmp/svc.log

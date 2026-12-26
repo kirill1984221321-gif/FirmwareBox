@@ -171,17 +171,14 @@ static void drop(struct conn *c) {
         }
     }
 }
-/* init would start these services under their own users (init.rc); SurfaceFlinger checks the caller's uid */
+/* the virtual uid init gave the process (GUEST_UID); there is no real setuid */
 static int service_uid(int pid, int uid) {
-    char path[64], cmd[4096];
-    snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
+    char path[64], env[8192];
+    snprintf(path, sizeof path, "/proc/%d/environ", pid);
     FILE *f = fopen(path, "r");
     if (!f) return uid;
-    size_t n = fread(cmd, 1, sizeof cmd - 1, f); fclose(f);
-    for (size_t i = 0; i < n; i++) if (!cmd[i]) cmd[i] = ' ';
-    cmd[n] = 0;
-    if (strstr(cmd, "system/bin/bootanimation")) return 1003;   /* graphics */
-    if (strstr(cmd, "system/bin/mediaserver")) return 1013;     /* media */
+    size_t n = fread(env, 1, sizeof env - 1, f); fclose(f); env[n] = 0;
+    for (char *e = env; e < env + n; e += strlen(e) + 1) if (!strncmp(e, "GUEST_UID=", 10)) return atoi(e + 10);
     return uid;
 }
 static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
