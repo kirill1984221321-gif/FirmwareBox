@@ -71,3 +71,21 @@ static inline int old_pselect6(int n, fd_set *r, fd_set *w, fd_set *e, struct ti
 #endif
 ''', 1)
 open(p, 'w').write(s)
+
+# Android's app seccomp filter traps forbidden calls with SIGSYS. Fail the call with EPERM and report
+# its number instead of passing a fatal signal to the guest.
+import re
+p = 'linux-user/signal.c'; s = open(p).read()
+m = re.search(r'static void host_signal_handler\(int (\w+), siginfo_t \*(\w+), void \*(\w+)\)\n\{\n', s)
+assert m, 'host_signal_handler not found'
+sig, info, uc = m.groups()
+s = s[:m.end()] + f'''    if ({sig} == SIGSYS && {info}->si_code == 1 /* SYS_SECCOMP */) {{
+        char line[48];
+        int len = snprintf(line, sizeof line, "blocked syscall %d\\\\n", {info}->si_syscall);
+        if (write(2, line, len) < 0) {{
+        }}
+        ((ucontext_t *){uc})->uc_mcontext.arm_r0 = -EPERM;
+        return;
+    }}
+''' + s[m.end():]
+open(p, 'w').write(s)

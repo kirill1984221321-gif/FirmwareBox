@@ -112,7 +112,7 @@ object Guest23 {
         Vm.add(lines.groupingBy { it.substringAfter(' ').substringBefore('(') }.eachCount().entries
             .sortedByDescending { it.value }.take(8).joinToString { "${it.key}=${it.value}" })
         Vm.add(lines.takeLast(30).joinToString("\n") { it.take(130) })
-        Vm.add("== errors\n" + tail(zy, 3_000_000).filter { Regex("SIG[A-Z]{3}|QEMU|Bad system|qemu:").containsMatchIn(it) }.takeLast(6).joinToString("\n") { it.take(150) })
+        Vm.add("== errors\n" + tail(zy, 3_000_000).filter { Regex("SIG[A-Z]{3}|QEMU|Bad system|qemu:|blocked syscall").containsMatchIn(it) }.takeLast(6).joinToString("\n") { it.take(150) })
     }
 
     fun logcat(files: File) {
