@@ -211,7 +211,7 @@ class MainActivity : ComponentActivity() {
                         Button({ if (Guest23.booted) Guest23.stop()
                             else Guest23.boot(filesDir, File(applicationInfo.nativeLibraryDir)) }) {
                             Text(if (Guest23.booted) "Stop Android 2.3" else "Boot Android 2.3") }
-                        OutlinedButton({ Guest23.logcat(filesDir); tab = 1 }) { Text("logcat") }
+                        OutlinedButton({ Guest23.report(filesDir); tab = 1 }) { Text("logcat") }
                         Device(skin, if (fw == null) str(R.string.nofw) else Vm.log.takeLast(900))
                         if (Vm.busy) { LinearProgressIndicator(); Text(str(R.string.working)) }
                         val on = Vm.process != null
@@ -236,6 +236,8 @@ class MainActivity : ComponentActivity() {
                     }
                     1 -> {
                         Button({ Guest23.run(filesDir, File(applicationInfo.nativeLibraryDir)) }) { Text("Android 2.3 (Google)") }
+                        Button({ getSystemService(android.content.ClipboardManager::class.java)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("log", Vm.log)) }) { Text("Copy log") }
                         var cmd by remember { mutableStateOf("") }
                         OutlinedTextField(cmd, { cmd = it }, Modifier.fillMaxWidth(), singleLine = true,
                             enabled = Vm.process != null, label = { Text(str(R.string.command)) },

@@ -72,11 +72,37 @@ object Guest23 {
 
     fun stop() { booted = false; runCatching { input?.close() }; input = null; Thread.sleep(200); synchronized(procs) { procs.forEach { it.destroy() }; procs.clear() } }
 
+    /** Everything needed to tell a hang from a crash: processes, engine output, then logcat. */
+    fun report(files: File) {
+        val root = File(files, "guest23")
+        Vm.log = ""
+        val own = File("/proc").listFiles().orEmpty().mapNotNull { d ->
+            val pid = d.name.toIntOrNull() ?: return@mapNotNull null
+            runCatching {
+                val cmd = File(d, "cmdline").readText().replace('\u0000', ' ')
+                if (!cmd.contains("senses") && !cmd.contains("libinit32") && !cmd.contains("libbinderd")) return@runCatching null
+                val status = File(d, "status").readLines()
+                fun field(n: String) = status.firstOrNull { it.startsWith(n) }?.substringAfter(':')?.trim()
+                val threads = File(d, "task").listFiles().orEmpty().take(8).joinToString(",") {
+                    runCatching { File(it, "wchan").readText() }.getOrDefault("?") }
+                "$pid ${field("State")?.take(1)} threads=${field("Threads")} ${cmd.substringAfterLast("/system/bin/").take(50)} [$threads]"
+            }.getOrNull()
+        }
+        Vm.add("== processes ${own.size}\n" + own.joinToString("\n"))
+        root.listFiles().orEmpty().filter { it.name.endsWith(".log") && it.name != "out.log" }.forEach { f ->
+            val lines = f.readText().lines().filter { it.isNotBlank() }
+            val bad = lines.filter { Regex("SIG[A-Z]+|signal|abort|rror|denied|fail").containsMatchIn(it) }.takeLast(6)
+            Vm.add("== ${f.name}\n" + (bad + lines.takeLast(6)).joinToString("\n") { it.take(160) })
+        }
+        Vm.add("== logcat")
+        logcat(files)
+    }
+
     fun logcat(files: File) {
         val record = Regex("([\\x02-\\x07])([ -~]{1,40})\u0000([^\u0000]*)\u0000")
         listOf("main", "system").forEach { n ->
             val f = File(files, "guest23/dev/log/$n")
-            if (f.exists()) record.findAll(f.readText(Charsets.ISO_8859_1)).toList().takeLast(60).forEach {
+            if (f.exists()) record.findAll(f.readText(Charsets.ISO_8859_1)).toList().filterNot { "Preloaded " in it.groupValues[3] }.takeLast(40).forEach {
                 Vm.add("?.VDIWEF"[it.groupValues[1][0].code.coerceAtMost(7)] + "/" + it.groupValues[2] + ": " + it.groupValues[3].trim()) }
         }
     }
