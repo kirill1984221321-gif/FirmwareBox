@@ -1,6 +1,6 @@
 name: boot
 on:
-  push: { paths: [ci/boot-test.sh, native/binderd.c, .github/workflows/boot.yml] }
+  push: { paths: [ci/boot-test.sh, native/binderd.c, native/init.c, .github/workflows/boot.yml] }
 jobs:
   boot:
     runs-on: ubuntu-latest

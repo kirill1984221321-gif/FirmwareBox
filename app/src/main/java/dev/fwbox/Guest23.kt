@@ -39,7 +39,7 @@ object Guest23 {
                     .redirectOutput(File(root, "binderd.log")).start()
                 Thread.sleep(300)
                 val init = ProcessBuilder(File(lib, "libinit32.so").path, root.path, engine.path, "servicemanager", "zygote")
-                init.environment().apply { put("GUEST_BINDER", sock); put("TMPDIR", tmp.path); put("INIT_QUIT_ON_EOF", "1") }
+                init.environment().apply { put("GUEST_BINDER", sock); put("TMPDIR", tmp.path); put("INIT_QUIT_ON_EOF", "1"); put("INIT_STRACE", "zygote") }
                 val p = init.redirectErrorStream(true).redirectOutput(File(root, "init.log")).start()
                 procs += p; input = p.outputStream
                 Vm.add("Android 2.3 is booting; the first start takes several minutes")
@@ -72,30 +72,47 @@ object Guest23 {
 
     fun stop() { booted = false; runCatching { input?.close() }; input = null; Thread.sleep(200); synchronized(procs) { procs.forEach { it.destroy() }; procs.clear() } }
 
-    /** Everything needed to tell a hang from a crash: processes, engine output, then logcat. */
-    fun report(files: File) {
+    private fun tail(f: File, max: Int): List<String> = java.io.RandomAccessFile(f, "r").use {
+        val from = maxOf(0L, it.length() - max); it.seek(from)
+        ByteArray((it.length() - from).toInt()).also(it::readFully).toString(Charsets.ISO_8859_1).lines().filter { l -> l.isNotBlank() }
+    }
+
+    private fun ticks(t: File) = runCatching {
+        val f = File(t, "stat").readText().substringAfterLast(") ").split(' ')
+        f[0] to f[11].toLong() + f[12].toLong()
+    }.getOrDefault("?" to 0L)
+
+    /** logcat first, then engine logs, then what each process is doing: the log view keeps the end. */
+    fun report(files: File) = thread {
         val root = File(files, "guest23")
         Vm.log = ""
-        val own = File("/proc").listFiles().orEmpty().mapNotNull { d ->
-            val pid = d.name.toIntOrNull() ?: return@mapNotNull null
-            runCatching {
-                val cmd = File(d, "cmdline").readText().replace('\u0000', ' ')
-                if (!cmd.contains("senses") && !cmd.contains("libinit32") && !cmd.contains("libbinderd")) return@runCatching null
-                val status = File(d, "status").readLines()
-                fun field(n: String) = status.firstOrNull { it.startsWith(n) }?.substringAfter(':')?.trim()
-                val threads = File(d, "task").listFiles().orEmpty().take(8).joinToString(",") {
-                    runCatching { File(it, "wchan").readText() }.getOrDefault("?") }
-                "$pid ${field("State")?.take(1)} threads=${field("Threads")} ${cmd.substringAfterLast("/system/bin/").take(50)} [$threads]"
-            }.getOrNull()
-        }
-        Vm.add("== processes ${own.size}\n" + own.joinToString("\n"))
-        root.listFiles().orEmpty().filter { it.name.endsWith(".log") && it.name != "out.log" }.forEach { f ->
-            val lines = f.readText().lines().filter { it.isNotBlank() }
-            val bad = lines.filter { Regex("SIG[A-Z]+|signal|abort|rror|denied|fail").containsMatchIn(it) }.takeLast(6)
-            Vm.add("== ${f.name}\n" + (bad + lines.takeLast(6)).joinToString("\n") { it.take(160) })
-        }
-        Vm.add("== logcat")
+        Vm.add("== logcat (last lines)")
         logcat(files)
+        Vm.log = Vm.log.takeLast(2000)
+        root.listFiles().orEmpty().filter { it.name.endsWith(".log") && it.name !in setOf("out.log", "zygote.log") }.forEach {
+            Vm.add("== ${it.name}\n" + tail(it, 4000).takeLast(6).joinToString("\n"))
+        }
+        val own = File("/proc").listFiles().orEmpty().filter { d -> d.name.toIntOrNull() != null &&
+            runCatching { File(d, "cmdline").readText().let { "senses" in it || "libinit32" in it } }.getOrDefault(false) }
+        val tasks = own.flatMap { p -> File(p, "task").listFiles().orEmpty().map { p.name to it } }
+        val before = tasks.map { ticks(it.second).second }
+        Thread.sleep(3000)
+        Vm.add("== threads: pid/tid state cpu-ticks-in-3s")
+        tasks.forEachIndexed { i, (pid, t) ->
+            val (state, now) = ticks(t)
+            if (now - before[i] > 0 || state == "R") Vm.add("$pid/${t.name} $state ${now - before[i]}")
+        }
+        // the newest child of zygote is system_server; trace lines start with the thread id
+        val server = own.map { it.name.toInt() }.maxOrNull() ?: return@thread
+        val ids = File("/proc/$server/task").list().orEmpty().toSet()
+        val zy = File(root, "zygote.log")
+        if (!zy.exists()) return@thread
+        val lines = tail(zy, 3_000_000).filter { it.substringBefore(' ') in ids }
+        Vm.add("== system_server $server: ${lines.size} traced calls, trace file ${zy.length() / 1024} KB")
+        Vm.add(lines.groupingBy { it.substringAfter(' ').substringBefore('(') }.eachCount().entries
+            .sortedByDescending { it.value }.take(8).joinToString { "${it.key}=${it.value}" })
+        Vm.add(lines.takeLast(30).joinToString("\n") { it.take(130) })
+        Vm.add("== errors\n" + tail(zy, 3_000_000).filter { Regex("SIG[A-Z]{3}|QEMU|Bad system|qemu:").containsMatchIn(it) }.takeLast(6).joinToString("\n") { it.take(150) })
     }
 
     fun logcat(files: File) {

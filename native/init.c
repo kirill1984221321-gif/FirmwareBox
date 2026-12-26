@@ -78,6 +78,8 @@ static void start(const char *name) {
     s->started = 1;
     fprintf(stderr, "init: start %s uid=%d gid=%d sockets=%d\n", name, s->uid, s->gid, s->nsock);
     if (fork()) return;
+    const char *traced = getenv("INIT_STRACE");   /* diagnostics: guest syscall trace of one service and its children */
+    if (traced && !strcmp(traced, name)) setenv("QEMU_STRACE", "1", 1);
     char v[1200], k[96], *av[32]; int n = 0;
     for (int i = 0; i < s->nsock; i++) { int fd = listen_at(s->sock[i]); snprintf(k, sizeof k, "ANDROID_SOCKET_%s", s->sock[i]); sprintf(v, "%d", fd); setenv(k, v, 1); }
     for (int i = 0; i < s->nenv; i++) putenv(s->env[i]);

@@ -65,10 +65,6 @@ jobs:
           git clone -q --depth 1 https://github.com/Istratii-tech/SENSES.git /tmp/senses
           $(ls -d $ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin)/clang --target=armv7a-linux-androideabi26 -O2 -Wall -I /tmp/senses/qemu/src native/binderd.c -o app/src/main/jniLibs/armeabi-v7a/libbinderd32.so
           $(ls -d $ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin)/clang --target=armv7a-linux-androideabi26 -O2 -Wall native/init.c -o app/src/main/jniLibs/armeabi-v7a/libinit32.so
-      - name: First boot test (Android 2.3)
-        run: |
-          sudo apt-get update -q && sudo apt-get install -yq qemu-user >/dev/null
-          bash ci/boot-test.sh
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
       - uses: actions/cache@v4
