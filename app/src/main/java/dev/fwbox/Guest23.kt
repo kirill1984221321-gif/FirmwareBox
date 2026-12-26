@@ -25,7 +25,7 @@ object Guest23 {
         thread {
             runCatching {
                 val root = File(files, "guest23")
-                if (!File(root, ".ready2").exists()) prepare(root)
+                if (!File(root, ".ready3").exists()) prepare(root)
                 val engine = File(lib, "libqemu_senses32.so")
                 check(engine.exists()) { "This needs a 32-bit ARM phone" }
                 val logs = File(root, "dev/log").apply { mkdirs() }
@@ -38,15 +38,11 @@ object Guest23 {
                 procs += ProcessBuilder(File(lib, "libbinderd32.so").path, sock).redirectErrorStream(true)
                     .redirectOutput(File(root, "binderd.log")).start()
                 Thread.sleep(300)
-                for ((name, pause) in listOf("servicemanager" to 2000L, "surfaceflinger" to 6000L, "bootanimation" to 0L)) {
-                    if (!booted) break
-                    val env = listOf("PATH=/system/bin", "LD_LIBRARY_PATH=/system/lib", "ANDROID_ROOT=/system",
-                        "ANDROID_DATA=/data", "ANDROID_ASSETS=/system/app", "ANDROID_BOOTLOGO=1")
-                    val b = ProcessBuilder(listOf(engine.path, "-L", root.path) + env.flatMap { listOf("-E", it) } + "${root.path}/system/bin/$name")
-                    b.environment()["GUEST_BINDER"] = sock; b.environment()["TMPDIR"] = tmp.path
-                    procs += b.redirectErrorStream(true).redirectOutput(File(root, "$name.log")).start()
-                    Vm.add("Started $name"); Thread.sleep(pause)
-                }
+                val init = ProcessBuilder(File(lib, "libinit32.so").path, root.path, engine.path, "servicemanager", "zygote")
+                init.environment().apply { put("GUEST_BINDER", sock); put("TMPDIR", tmp.path); put("INIT_QUIT_ON_EOF", "1") }
+                val p = init.redirectErrorStream(true).redirectOutput(File(root, "init.log")).start()
+                procs += p; input = p.outputStream
+                Vm.add("Android 2.3 is booting; the first start takes several minutes")
                 val bmp = android.graphics.Bitmap.createBitmap(480, 800, android.graphics.Bitmap.Config.RGB_565)
                 val bytes = ByteArray(768000)
                 while (booted) {
@@ -60,7 +56,21 @@ object Guest23 {
         }
     }
 
-    fun stop() { booted = false; synchronized(procs) { procs.forEach { it.destroy() }; procs.clear() } }
+    private var input: java.io.OutputStream? = null
+    private val sender = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    /** One finger as struct input_event records of a 32-bit guest (16 bytes each). */
+    fun touch(x: Int, y: Int, down: Boolean) {
+        val b = java.nio.ByteBuffer.allocate(16 * 9).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        fun ev(type: Int, code: Int, value: Int) { b.putInt(0).putInt(0).putShort(type.toShort()).putShort(code.toShort()).putInt(value) }
+        ev(3, 0, x.coerceIn(0, 479)); ev(3, 1, y.coerceIn(0, 799)); ev(1, 0x14a, if (down) 1 else 0)
+        ev(3, 0x30, if (down) 8 else 0); ev(3, 0x35, x.coerceIn(0, 479)); ev(3, 0x36, y.coerceIn(0, 799))
+        ev(0, 2, 0); ev(0, 0, 0)
+        val bytes = b.array().copyOf(b.position())
+        sender.execute { runCatching { input?.apply { write(bytes); flush() } } }
+    }
+
+    fun stop() { booted = false; runCatching { input?.close() }; input = null; Thread.sleep(200); synchronized(procs) { procs.forEach { it.destroy() }; procs.clear() } }
 
     fun logcat(files: File) {
         val record = Regex("([\\x02-\\x07])([ -~]{1,40})\u0000([^\u0000]*)\u0000")
@@ -77,7 +87,7 @@ object Guest23 {
         thread {
             runCatching {
                 val root = File(files, "guest23")
-                if (!File(root, ".ready2").exists()) prepare(root)
+                if (!File(root, ".ready3").exists()) prepare(root)
                 val engine = File(lib, "libqemu_senses32.so")
                 if (!engine.exists()) return@runCatching Vm.add("This needs a 32-bit ARM phone")
                 exec(engine, root, 30, "/system/bin/sh", "-c", "echo GUEST-SH-OK; ls /system/bin")
@@ -115,7 +125,7 @@ object Guest23 {
 
     // one preparation at a time: both buttons (and Stop followed by Boot) can ask for it
     @Synchronized private fun prepare(root: File) {
-        if (File(root, ".ready2").exists()) return
+        if (File(root, ".ready3").exists()) return
         root.deleteRecursively(); root.mkdirs()
         val zip = File(root.parentFile, "android23.zip")
         if (!zip.exists() || sha1(zip) != SHA1) {
@@ -130,9 +140,24 @@ object Guest23 {
         java.util.zip.ZipFile(zip).use { z ->
             val entry = z.entries().asSequence().first { it.name.endsWith("system.img") }
             z.getInputStream(entry).use { sparseCopy(it, img) }
+            val rd = z.entries().asSequence().first { it.name.endsWith("ramdisk.img") }
+            ramdisk(java.util.zip.GZIPInputStream(z.getInputStream(rd)).use { it.readBytes() }, root)
         }
         java.io.RandomAccessFile(img, "r").use { Ext4(it).extract(File(root, "system")) }
-        img.delete(); File(root, ".ready2").createNewFile()
+        img.delete(); File(root, ".ready3").createNewFile()
+    }
+
+    // cpio "newc": 110-byte hex header, name, data, each padded to 4 bytes
+    private fun ramdisk(d: ByteArray, root: File) {
+        var o = 0
+        fun hex(at: Int) = String(d, o + at, 8).toInt(16)
+        while (o + 110 < d.size && String(d, o, 6) == "070701") {
+            val size = hex(54); val length = hex(94)
+            val name = String(d, o + 110, length - 1)
+            val start = (o + 110 + length + 3) and 3.inv()
+            if (name in setOf("init.rc", "init.goldfish.rc", "default.prop")) File(root, name).writeBytes(d.copyOfRange(start, start + size))
+            o = (start + size + 3) and 3.inv()
+        }
     }
 
     private fun sha1(f: File): String {

@@ -2,6 +2,8 @@
  * usage: init ROOT ENGINE service...   (GPL-2.0-or-later) */
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <linux/futex.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -57,6 +59,7 @@ static void rc(const char *rel) {
         else if (s && !strcmp(w[0], "socket") && n > 1 && s->nsock < 4) s->sock[s->nsock++] = strdup(w[1]);
         else if (s && !strcmp(w[0], "setenv") && n > 2 && s->nenv < 8) asprintf(&s->env[s->nenv++], "%s=%s", w[1], w[2]);
         else if (action && !strcmp(w[0], "setprop") && n > 2 && w[2][0] != '$') setprop(w[1], w[2]);
+        else if (action && !strcmp(w[0], "mkdir") && n > 1 && w[1][0] == '/') { char d[1024]; snprintf(d, sizeof d, "%s%s", root, w[1]); mkdir(d, 0771); }
         else if (action && !strcmp(w[0], "export") && n > 2) setenv(w[1], w[2], 1);
     }
     if (f) fclose(f);
@@ -104,8 +107,21 @@ int main(int argc, char **argv) {
     snprintf(path, sizeof path, "%s/dev/creds", root); mkdir(path, 0700); setenv("GUEST_CREDS", path, 1);
     int ps = listen_at("property_service");
     fprintf(stderr, "init: %u properties, %d services\n", A->count, ns);
-    for (int i = 3; i < argc; i++) { start(argv[i]); sleep(i == 3 ? 3 : 15); }
+    /* touch events: the app writes input_event records to stdin, the guest's event0 reads them from this socket */
+    snprintf(path, sizeof path, "%s/dev/socket/input", root); setenv("GUEST_INPUT", path, 1);
+    int in = listen_at("input"), touch = -1, quit_on_eof = getenv("INIT_QUIT_ON_EOF") != 0;
+    signal(SIGPIPE, SIG_IGN); setpgid(0, 0);
+    for (int i = 3; i < argc; i++) { start(argv[i]); sleep(i == 3 ? 3 : 1); }
     for (;;) {
+        struct pollfd p[3] = { { ps, POLLIN, 0 }, { in, POLLIN, 0 }, { quit_on_eof ? 0 : -1, POLLIN, 0 } };
+        if (poll(p, 3, -1) < 0) continue;
+        if (p[1].revents) { if (touch >= 0) close(touch); touch = accept(in, 0, 0); }
+        if (p[2].revents) {
+            char ev[512]; ssize_t n = read(0, ev, sizeof ev);
+            if (n <= 0) { kill(0, SIGKILL); return 0; }   /* the app closed us: take every service with us */
+            if (touch >= 0 && write(touch, ev, n) != n) { close(touch); touch = -1; }
+        }
+        if (!p[0].revents) continue;
         int c = accept(ps, 0, 0); if (c < 0) continue;
         struct { uint32_t cmd; char name[32], value[92]; } m;
         if (recv(c, &m, sizeof m, MSG_WAITALL) == sizeof m && m.cmd == 1) {
