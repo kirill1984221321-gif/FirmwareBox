@@ -38,7 +38,7 @@ $NDKBIN/clang --target=armv7a-linux-androideabi21 -static -O1 ci/futex.c -o $R/f
 script -qec "timeout -s KILL 60 qemu-arm $E32 -L $R $R/futex-test" /tmp/fx.log >/dev/null 2>&1
 echo "::notice::futex%0A$(msg /tmp/fx.log)"
 gcc -O1 -Wall native/init.c -o /tmp/init || exit 1
-printf '#!/bin/sh\nexec qemu-arm %s "$@"\n' $E32 >/tmp/engine; chmod +x /tmp/engine
+printf '#!/bin/sh\nexec %s %s "$@"\n' $(command -v qemu-arm) $E32 >/tmp/engine; chmod +x /tmp/engine
 timeout -s KILL 260 /tmp/init $R /tmp/engine surfaceflinger zygote >/tmp/init.log 2>&1 &
 sleep 45
 : >/tmp/sums; best=0
