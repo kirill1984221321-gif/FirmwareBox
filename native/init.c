@@ -101,6 +101,7 @@ int main(int argc, char **argv) {
     A->magic = 0x504f5250; A->version = 0x45434f76;
     setenv("PATH", "/system/bin", 1); setenv("LD_LIBRARY_PATH", "/system/lib", 1);
     props("default.prop"); rc("init.rc"); rc("init.goldfish.rc"); props("system/build.prop");
+    snprintf(path, sizeof path, "%s/dev/creds", root); mkdir(path, 0700); setenv("GUEST_CREDS", path, 1);
     int ps = listen_at("property_service");
     fprintf(stderr, "init: %u properties, %d services\n", A->count, ns);
     for (int i = 3; i < argc; i++) { start(argv[i]); sleep(i == 3 ? 3 : 15); }

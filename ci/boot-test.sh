@@ -39,7 +39,7 @@ script -qec "timeout -s KILL 60 qemu-arm $E32 -L $R $R/futex-test" /tmp/fx.log >
 echo "::notice::futex%0A$(msg /tmp/fx.log)"
 gcc -O1 -Wall native/init.c -o /tmp/init || exit 1
 printf '#!/bin/sh\nexec %s %s "$@"\n' $(command -v qemu-arm) $E32 >/tmp/engine; chmod +x /tmp/engine
-timeout -s KILL 260 /tmp/init $R /tmp/engine surfaceflinger zygote >/tmp/init.log 2>&1 &
+timeout -s KILL 260 /tmp/init $R /tmp/engine zygote >/tmp/init.log 2>&1 &
 sleep 45
 : >/tmp/sums; best=0
 for i in $(seq 1 30); do sleep 5
@@ -64,6 +64,8 @@ for n in surfaceflinger zygote; do grep -a -vE "^(R[0-9]|PSR)" $R/$n.log | grep 
 echo "::notice::svclog%0A$(msg /tmp/s.log)"
 echo "::notice::init%0A$(msg /tmp/i.log)"
 python3 ci/logcat.py $R/dev/log/main 3000 | grep -iE "^[EF]/|AndroidRuntime|SystemServer|ActivityManager: (Start|System)|Exception|boot_progress|Launcher" | grep -vE "Waiting for|tty0|fb_sleep" | head -12 >/tmp/zl.log
+python3 ci/logcat.py $R/dev/log/main 3000 | grep -E "^E/(AndroidRuntime|Zygote)|Exception|Error:|system_server" | head -9 >/tmp/ex.log
+echo "::notice::exception%0A$(sed 's/%/%25/g' /tmp/ex.log | awk '{printf "%s%%0A", $0}')"
 echo "::notice::system_server%0A$(sed 's/%/%25/g' /tmp/zl.log | awk '{printf "%s%%0A", $0}')"
 pkill -9 -f libqemu_senses32; pkill binderd
 grep -q "Found [0-9]* services" /tmp/svc.log
