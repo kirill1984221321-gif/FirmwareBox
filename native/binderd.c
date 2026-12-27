@@ -103,6 +103,8 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
         int n = node_of(c->pid, x->handle);
         if (n < 0 || !N[n].pid) goto dead;
         pid = N[n].pid; x->node_ptr = N[n].ptr; x->node_cookie = N[n].cookie;
+        if (n && (!N[n].held_s || N[n].pend_s))   /* the owner may free the object before this call arrives */
+            fprintf(stderr, "binderd: warn call to unacquired node %d owner %d held=%d pending=%d code %u\n", n, pid, N[n].held_s, N[n].pend_s, x->code);
     }
     x->sender_pid = (x->flags & TF_ONE_WAY) ? 0 : c->pid; x->sender_euid = c->uid;
     char *data = body + sizeof *x; uint64_t *off = (void *)(data + x->data_size);

@@ -115,7 +115,7 @@ object Guest23 {
         }
         root.listFiles().orEmpty().filter { it.name.endsWith(".log") && it.name !in setOf("out.log", "zygote.log") }.forEach {
             val lines = tail(it, 20000)
-            val exits = lines.filter { l -> " exited " in l || "peak" in l }.takeLast(8)
+            val exits = lines.filter { l -> " exited " in l || "peak" in l || "warn" in l }.takeLast(8)
             Vm.add("== ${it.name}\n" + (exits + lines.takeLast(6)).joinToString("\n") { l -> l.take(160) })
         }
         val own = File("/proc").listFiles().orEmpty().filter { d -> d.name.toIntOrNull() != null &&
@@ -123,6 +123,12 @@ object Guest23 {
         val tasks = own.flatMap { p -> File(p, "task").listFiles().orEmpty().map { p.name to it } }
         val before = tasks.map { ticks(it.second).second }
         Thread.sleep(3000)
+        listOf("zygote.log").map { File(root, it) }.filter { it.exists() }.forEach { f ->
+            val all = tail(f, 400_000); val at = all.indexOfLast { "сигнал" in it && "гость" in it }
+            if (at >= 0) Vm.add("== crash\n" + all.drop(at).take(45).joinToString("\n") { it.take(150) })
+        }
+        val slow = File(root, "dev/log/main").takeIf { it.exists() }?.let { tail(it, 2_000_000).sumOf { l -> Regex("waitForCondition").findAll(l).count() } }
+        Vm.add("== frame buffer wait timeouts: $slow")
         Vm.add("== threads: pid/tid state cpu-ticks-in-3s")
         tasks.forEachIndexed { i, (pid, t) ->
             val (state, now) = ticks(t)

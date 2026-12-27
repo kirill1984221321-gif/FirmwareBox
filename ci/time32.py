@@ -131,3 +131,9 @@ s = s[:start] + f'''        int nr = {info}->si_syscall, saved = errno;
 ''' + s[end:]
 s = s.replace('#include "qemu/osdep.h"\n', '#include "qemu/osdep.h"\n#include <sys/syscall.h>\n', 1)
 open(p, 'w').write(s)
+
+# 32 MB of translated code is far too small for Dalvik plus system_server: the cache is flushed over and over
+p = 'tcg/region.c'; s = open(p).read()
+a = '#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (32 * MiB)'
+assert a in s, 'code buffer size'
+open(p, 'w').write(s.replace(a, '#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (96 * MiB)', 1))
