@@ -112,6 +112,9 @@ int main(int argc, char **argv) {
     if (argc < 4) return 2;
     root = argv[1]; engine = argv[2];
     virtual_battery();
+    /* EventHub scans /dev/input; the engine emulates event0 when it is opened */
+    { char d[1024]; snprintf(d, sizeof d, "%s/dev", root); mkdir(d, 0755); snprintf(d, sizeof d, "%s/dev/input", root); mkdir(d, 0755);
+      snprintf(d, sizeof d, "%s/dev/input/event0", root); close(open(d, O_CREAT | O_WRONLY, 0660)); }
     char path[1024];
     snprintf(path, sizeof path, "%s/dev", root); mkdir(path, 0700);
     snprintf(path, sizeof path, "%s/dev/socket", root); mkdir(path, 0700);
