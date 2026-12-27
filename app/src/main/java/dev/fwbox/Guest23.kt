@@ -107,7 +107,7 @@ object Guest23 {
         logcat(files)
         Vm.log = Vm.log.takeLast(2000)
         // why it died: these lines are usually far above the end of the log
-        val why = Regex("terminated by signal|Exit zygote|WATCHDOG|FATAL EXCEPTION IN SYSTEM|has died|[Ll]ow ?[Mm]emory|OutOfMemory|Fatal signal|Boot is finished|BOOT_COMPLETED")
+        val why = Regex("terminated by signal|Exit zygote|WATCHDOG|FATAL EXCEPTION IN SYSTEM|has died|[Ll]ow ?[Mm]emory|OutOfMemory|Fatal signal|Boot is finished|BOOT_COMPLETED|cannot map|cannot dup|MemoryHeap|IMemory|ashmem|mmap")
         listOf("main", "system").forEach { n ->
             val f = File(root, "dev/log/$n")
             if (f.exists()) Vm.add("== deaths in $n\n" + tail(f, 2_000_000).flatMap { it.split('\u0000') }
