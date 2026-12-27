@@ -13,8 +13,8 @@
 #define NC 1024
 #define NN 8192
 struct msg { struct msg *next; int type, pid, node, oneway, len, nfds, fds[16]; struct conn *from; char b[]; };
-static struct conn { int fd, pid, uid, waiting, looper, awaiting, async_node, depth, have, nfds, fds[64]; char *buf; int cap; struct conn *in[32]; } C[NC];
-static struct node { int pid; uint64_t ptr, cookie; int strong, weak, held_s, held_w, busy; } N[NN]; static int nn = 1;   /* node 0 = context manager */
+static struct conn { int fd, pid, uid, waiting, looper, awaiting, async_node, depth, have, nfds, fds[64]; char *buf; int cap; struct conn *in[32]; int in_node[32]; } C[NC];
+static struct node { int pid; uint64_t ptr, cookie; int strong, weak, held_s, held_w, busy, pend_s, pend_w, calls; } N[NN]; static int nn = 1;   /* node 0 = context manager */
 static struct link { struct link *next; int pid, node; uint64_t cookie; int s, w; } *H[NN], *D;
 static struct msg *Q;   /* work for any looper of a process */
 
@@ -54,9 +54,12 @@ static void tell_owner(int n, int op) {
 }
 /* drop what the owner holds once no other process references the node */
 static void settle(int n) {
-    if (n <= 0 || !N[n].pid) return;
-    if (N[n].strong <= 0 && N[n].held_s) { N[n].held_s = 0; tell_owner(n, SB_REF_RELEASE); }
-    if (N[n].strong <= 0 && N[n].weak <= 0 && N[n].held_w) { N[n].held_w = 0; tell_owner(n, SB_REF_DECREFS); N[n].ptr = 0; }
+    if (n <= 0 || !N[n].pid || N[n].calls > 0) return;
+    if (N[n].strong <= 0 && N[n].held_s && !N[n].pend_s) { N[n].held_s = 0; tell_owner(n, SB_REF_RELEASE); }
+    if (N[n].strong <= 0 && N[n].weak <= 0 && N[n].held_w && !N[n].held_s && !N[n].pend_w) { N[n].held_w = 0; tell_owner(n, SB_REF_DECREFS); N[n].ptr = 0; }
+}
+static void call_done(int n) {
+    if (n > 0 && N[n].calls > 0 && !--N[n].calls) settle(n);
 }
 static struct link *link_of(int pid, uint32_t h) {
     for (struct link *l = H[pid % NN]; l; l = l->next) if (l->pid == pid && l->cookie == h) return l;
@@ -83,7 +86,7 @@ static void flush(void) {
         if (!t) { p = &m->next; continue; }
         *p = m->next; t->waiting = 0;
         if (call && m->oneway) { N[m->node].busy = 1; t->async_node = m->node + 1; }
-        else if (call && t->depth < 32) t->in[t->depth++] = m->from;
+        else if (call && t->depth < 32) { t->in_node[t->depth] = m->node; t->in[t->depth++] = m->from; }
         deliver(t, m);
     }
 }
@@ -91,7 +94,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
     struct sb_txn *x = (void *)body;
     struct conn *to = 0; int pid = 0;
     if (reply) {
-        if (c->depth) to = c->in[--c->depth];
+        if (c->depth) { to = c->in[--c->depth]; call_done(c->in_node[c->depth]); }
         if (!to) goto dead;
         pid = to->pid;
     } else {
@@ -118,6 +121,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
                 int *held = op == SB_REF_INCREFS ? &N[n].held_w : &N[n].held_s;
                 if (*held) continue;
                 *held = 1;
+                if (op == SB_REF_INCREFS) N[n].pend_w++; else N[n].pend_s++;
                 struct sb_ptr_cookie r = { .op = op, .ptr = f->binder, .cookie = f->cookie };
                 put(c, SB_R_REF, &r, sizeof r, 0, 0);
             }
@@ -134,13 +138,14 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
     if (getenv("BINDERD_TRACE")) fprintf(stderr, "%s %d>%d code=%u flags=%x len=%u offs=%u nfds=%d\n", reply ? "R" : "T", c->pid, pid, x->code, x->flags, (unsigned)x->data_size, (unsigned)x->offsets_size, nfds);
     put(c, SB_R_ACK, 0, 0, 0, 0);
     put(c, SB_R_COMPLETE, 0, 0, 0, 0);
+    if (!reply && target > 0) N[target].calls++;
     if (reply) { if (to->awaiting) to->awaiting--; put(to, SB_R_REPLY, body, len, fds, nfds); goto done; }
     if (!(x->flags & TF_ONE_WAY)) c->awaiting++;
     /* nested call: it must go to the thread already waiting in this chain */
     if (!(x->flags & TF_ONE_WAY))
         for (struct conn *w = c; w->depth && w->in[w->depth - 1]; w = w->in[w->depth - 1])
             if (w->in[w->depth - 1]->pid == pid) { to = w->in[w->depth - 1]; break; }
-    if (to && to->depth < 32) { to->in[to->depth++] = c; put(to, SB_R_TRANSACTION, body, len, fds, nfds); goto done; }
+    if (to && to->depth < 32) { to->in_node[to->depth] = target; to->in[to->depth++] = c; put(to, SB_R_TRANSACTION, body, len, fds, nfds); goto done; }
     struct msg *m = calloc(1, sizeof *m + len), **p = &Q;
     m->type = SB_R_TRANSACTION; m->pid = pid; m->len = len; m->from = c; m->node = target;
     m->oneway = x->flags & TF_ONE_WAY; memcpy(m->b, body, len);
@@ -159,7 +164,8 @@ static void drop(struct conn *c) {
     for (int i = 0; i < c->depth; i++) if (c->in[i]) { if (c->in[i]->awaiting) c->in[i]->awaiting--; put(c->in[i], SB_R_DEAD_REPLY, 0, 0, 0, 0); }
     for (int i = 0; i < NC; i++) for (int k = 0; k < C[i].depth; k++) if (C[i].in[k] == c) C[i].in[k] = 0;
     for (struct msg *m = Q; m; m = m->next) if (m->from == c) m->from = 0;
-    if (c->async_node) N[c->async_node - 1].busy = 0;
+    if (c->async_node) { N[c->async_node - 1].busy = 0; call_done(c->async_node - 1); }
+    for (int i = 0; i < c->depth; i++) call_done(c->in_node[i]);
     for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == pid) return;
     for (struct link *l = H[pid % NN]; l; l = l->next) if (l->pid == pid) {
         N[l->node].strong -= l->s; N[l->node].weak -= l->w; l->s = l->w = 0; l->pid = -1; settle(l->node);
@@ -203,7 +209,18 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         int strong = r->op == SB_REF_ACQUIRE || r->op == SB_REF_RELEASE || r->op == SB_REF_RELEASE_BUF;
         ref(c->pid, r->handle, strong, r->op == SB_REF_INCREFS || r->op == SB_REF_ACQUIRE ? 1 : -1);
         break; }
-    case SB_ASYNC_DONE: if (c->async_node) { N[c->async_node - 1].busy = 0; c->async_node = 0; } break;
+    case SB_ASYNC_DONE:
+        if (c->async_node) { int n = c->async_node - 1; N[n].busy = 0; c->async_node = 0; call_done(n); }
+        break;
+    case SB_REF_DONE: {
+        struct sb_ptr_cookie *d = (void *)b;
+        for (int n = 1; n < nn; n++) if (N[n].pid == c->pid && N[n].ptr && N[n].ptr == d->ptr) {
+            int *pend = d->op == SB_REF_INCREFS ? &N[n].pend_w : &N[n].pend_s;
+            if (*pend > 0) (*pend)--;
+            settle(n);
+            break;
+        }
+        break; }
     case SB_BYE: drop(c); break;
     }
     for (int i = 0; i < nf; i++) close(fds[i]);
