@@ -24,6 +24,7 @@ object Guest23 {
         booted = true
         thread {
             runCatching {
+                killLeftovers()
                 val root = File(files, "guest23")
                 if (!File(root, ".ready3").exists()) prepare(root)
                 val engine = File(lib, "libqemu_senses32.so")
@@ -76,7 +77,17 @@ object Guest23 {
         sender.execute { runCatching { input?.apply { write(bytes); flush() } } }
     }
 
-    fun stop() { booted = false; runCatching { input?.close() }; input = null; Thread.sleep(200); synchronized(procs) { procs.forEach { it.destroy() }; procs.clear() } }
+    private fun killLeftoversLater() { thread { Thread.sleep(500); if (!booted) killLeftovers() } }
+
+    /** Android gives each app its own process group, so guests of an earlier run can survive Stop. */
+    private fun killLeftovers() {
+        File("/proc").list().orEmpty().mapNotNull { it.toIntOrNull() }.forEach { pid ->
+            val exe = runCatching { android.system.Os.readlink("/proc/$pid/exe") }.getOrDefault("")
+            if (listOf("libqemu_senses32", "libinit32", "libbinderd32").any { it in exe }) android.os.Process.killProcess(pid)
+        }
+    }
+
+    fun stop() { killLeftoversLater(); booted = false; runCatching { input?.close() }; input = null; Thread.sleep(200); synchronized(procs) { procs.forEach { it.destroy() }; procs.clear() } }
 
     private fun tail(f: File, max: Int): List<String> = java.io.RandomAccessFile(f, "r").use {
         val from = maxOf(0L, it.length() - max); it.seek(from)

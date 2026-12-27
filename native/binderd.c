@@ -54,6 +54,8 @@ static void tell_owner(int n, int op) {
 }
 /* drop what the owner holds once no other process references the node */
 static void settle(int n) {
+    /* TEMPORARY: releasing is off while system_server memory corruption is investigated (objects leak) */
+    if (!getenv("BINDERD_RELEASE")) return;
     if (n <= 0 || !N[n].pid || N[n].calls > 0) return;
     if (N[n].strong <= 0 && N[n].held_s && !N[n].pend_s) { N[n].held_s = 0; tell_owner(n, SB_REF_RELEASE); }
     if (N[n].strong <= 0 && N[n].weak <= 0 && N[n].held_w && !N[n].held_s && !N[n].pend_w) { N[n].held_w = 0; tell_owner(n, SB_REF_DECREFS); N[n].ptr = 0; }

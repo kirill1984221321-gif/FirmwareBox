@@ -110,6 +110,14 @@ s = s[:start] + f'''        int nr = {info}->si_syscall, saved = errno;
         if (nr == 15) {{                                  /* chmod */
             long r = syscall(SYS_fchmodat, -100, (const char *){u}.arm_r0, (int){u}.arm_r1);
             {u}.arm_r0 = r < 0 ? -errno : 0;
+        }} else if (nr == 9 || nr == 10 || nr == 33 || nr == 38 || nr == 39 || nr == 40 || nr == 83 || nr == 85) {{
+            /* legacy path calls: redo with the *at form the app filter allows */
+            long a = {u}.arm_r0, b = {u}.arm_r1, c = {u}.arm_r2, r;
+            r = nr == 9 ? syscall(SYS_linkat, -100, a, -100, b, 0) : nr == 10 ? syscall(SYS_unlinkat, -100, a, 0)
+              : nr == 33 ? syscall(SYS_faccessat, -100, a, b) : nr == 38 ? syscall(SYS_renameat, -100, a, -100, b)
+              : nr == 39 ? syscall(SYS_mkdirat, -100, a, b) : nr == 40 ? syscall(SYS_unlinkat, -100, a, 0x200)
+              : nr == 83 ? syscall(SYS_symlinkat, a, -100, b) : syscall(SYS_readlinkat, -100, a, b, c);
+            {u}.arm_r0 = r < 0 ? -errno : r;
         }} else if (nr == 16 || nr == 95 || nr == 182 || nr == 198 || nr == 207 || nr == 212) {{   /* chown family */
             {u}.arm_r0 = 0;
         }} else {{
