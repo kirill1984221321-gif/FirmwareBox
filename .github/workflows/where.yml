@@ -1,0 +1,8 @@
+name: where
+on: { push: { paths: [ci/where.sh, .github/workflows/where.yml] } }
+jobs:
+  where:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ci/where.sh
