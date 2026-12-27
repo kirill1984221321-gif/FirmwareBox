@@ -100,3 +100,26 @@ b = 'if (host_sig != SIGSEGV && host_sig != SIGBUS) {'
 assert b in s, 'do_sigaction guard'
 s = s.replace(b, 'if (host_sig != SIGSEGV && host_sig != SIGBUS && host_sig != SIGSYS) {')
 open(p, 'w').write(s)
+
+# chmod/chown are forbidden to Android apps in their legacy forms. The guest expects success:
+# chmod is redone with fchmodat, ownership is virtual (init hands out guest ids) so chown just succeeds.
+s = open(p).read()
+start = s.index('        char line[48];'); end = s.index('        return;\n    }\n', start)
+u = f'((ucontext_t *){uc})->uc_mcontext'
+s = s[:start] + f'''        int nr = {info}->si_syscall, saved = errno;
+        if (nr == 15) {{                                  /* chmod */
+            long r = syscall(SYS_fchmodat, -100, (const char *){u}.arm_r0, (int){u}.arm_r1);
+            {u}.arm_r0 = r < 0 ? -errno : 0;
+        }} else if (nr == 16 || nr == 95 || nr == 182 || nr == 198 || nr == 207 || nr == 212) {{   /* chown family */
+            {u}.arm_r0 = 0;
+        }} else {{
+            char line[48];
+            int len = snprintf(line, sizeof line, "blocked syscall %d\\n", nr);
+            if (write(2, line, len) < 0) {{
+            }}
+            {u}.arm_r0 = -EPERM;
+        }}
+        errno = saved;
+''' + s[end:]
+s = s.replace('#include "qemu/osdep.h"\n', '#include "qemu/osdep.h"\n#include <sys/syscall.h>\n', 1)
+open(p, 'w').write(s)

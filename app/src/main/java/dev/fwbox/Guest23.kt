@@ -74,7 +74,7 @@ object Guest23 {
 
     private fun tail(f: File, max: Int): List<String> = java.io.RandomAccessFile(f, "r").use {
         val from = maxOf(0L, it.length() - max); it.seek(from)
-        ByteArray((it.length() - from).toInt()).also(it::readFully).toString(Charsets.ISO_8859_1).lines().filter { l -> l.isNotBlank() }
+        ByteArray((it.length() - from).toInt()).also(it::readFully).toString(Charsets.UTF_8).lines().filter { l -> l.isNotBlank() }
     }
 
     private fun ticks(t: File) = runCatching {

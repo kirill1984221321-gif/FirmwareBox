@@ -93,9 +93,24 @@ static void start(const char *name) {
     for (int i = 1; i < s->argc; i++) av[n++] = s->argv[i];
     av[n] = 0; execv(engine, av); perror("exec"); _exit(127);
 }
+static void virtual_battery(void) {
+    static const char *files[][2] = { {"ac/type","Mains"}, {"ac/online","1"}, {"usb/type","USB"}, {"usb/online","0"},
+        {"battery/type","Battery"}, {"battery/present","1"}, {"battery/capacity","90"}, {"battery/status","Charging"},
+        {"battery/health","Good"}, {"battery/technology","Li-ion"}, {"battery/batt_vol","4200"}, {"battery/voltage_now","4200000"},
+        {"battery/batt_temp","250"}, {"battery/temp","250"} };
+    static const char *dirs[] = { "sys", "sys/class", "sys/class/power_supply", "sys/class/power_supply/ac",
+        "sys/class/power_supply/usb", "sys/class/power_supply/battery" };
+    char p[1024];
+    for (unsigned i = 0; i < sizeof dirs / sizeof *dirs; i++) { snprintf(p, sizeof p, "%s/%s", root, dirs[i]); mkdir(p, 0755); }
+    for (unsigned i = 0; i < sizeof files / sizeof *files; i++) {
+        snprintf(p, sizeof p, "%s/sys/class/power_supply/%s", root, files[i][0]);
+        FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%s\n", files[i][1]); fclose(f); }
+    }
+}
 int main(int argc, char **argv) {
     if (argc < 4) return 2;
     root = argv[1]; engine = argv[2];
+    virtual_battery();
     char path[1024];
     snprintf(path, sizeof path, "%s/dev", root); mkdir(path, 0700);
     snprintf(path, sizeof path, "%s/dev/socket", root); mkdir(path, 0700);
