@@ -95,9 +95,16 @@ object Guest23 {
         Vm.add("== logcat (last lines)")
         logcat(files)
         Vm.log = Vm.log.takeLast(2000)
+        // why it died: these lines are usually far above the end of the log
+        val why = Regex("terminated by signal|Exit zygote|WATCHDOG|FATAL EXCEPTION IN SYSTEM|has died|[Ll]ow ?[Mm]emory|OutOfMemory|Fatal signal|Boot is finished|BOOT_COMPLETED")
+        listOf("main", "system").forEach { n ->
+            val f = File(root, "dev/log/$n")
+            if (f.exists()) Vm.add("== deaths in $n\n" + tail(f, 2_000_000).flatMap { it.split('\u0000') }
+                .filter { why.containsMatchIn(it) }.takeLast(14).joinToString("\n") { it.trim().take(160) })
+        }
         root.listFiles().orEmpty().filter { it.name.endsWith(".log") && it.name !in setOf("out.log", "zygote.log") }.forEach {
             val lines = tail(it, 20000)
-            val exits = lines.filter { l -> " exited, " in l }
+            val exits = lines.filter { l -> " exited " in l || "peak" in l }.takeLast(8)
             Vm.add("== ${it.name}\n" + (exits + lines.takeLast(6)).joinToString("\n") { l -> l.take(160) })
         }
         val own = File("/proc").listFiles().orEmpty().filter { d -> d.name.toIntOrNull() != null &&

@@ -1,6 +1,8 @@
 /* init for the 2.3 guest: real init.rc / default.prop / build.prop, virtual users, property area.
  * usage: init ROOT ENGINE service...   (GPL-2.0-or-later) */
 #define _GNU_SOURCE
+#include <ctype.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -108,6 +110,19 @@ static void virtual_battery(void) {
         FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%s\n", files[i][1]); fclose(f); }
     }
 }
+/* processes running under the engine: Android 12 kills app child processes above a device-wide limit */
+static int guests(void) {
+    DIR *d = opendir("/proc"); struct dirent *e; int n = 0;
+    while (d && (e = readdir(d))) {
+        char p[300], c[256] = {0};
+        if (!isdigit((unsigned char)e->d_name[0])) continue;
+        snprintf(p, sizeof p, "/proc/%s/cmdline", e->d_name);
+        FILE *f = fopen(p, "r");
+        if (f) { if (fread(c, 1, sizeof c - 1, f) > 0 && strstr(c, "senses")) n++; fclose(f); }
+    }
+    if (d) closedir(d);
+    return n;
+}
 int main(int argc, char **argv) {
     if (argc < 4) return 2;
     root = argv[1]; engine = argv[2];
@@ -137,9 +152,11 @@ int main(int argc, char **argv) {
     for (;;) {
         struct pollfd p[3] = { { ps, POLLIN, 0 }, { in, POLLIN, 0 }, { quit_on_eof ? 0 : -1, POLLIN, 0 } };
         int ready = poll(p, 3, 2000), status, dead;
+        static int peak; int now = guests();
+        if (now > peak) { peak = now; fprintf(stderr, "init: guest processes peak %d\n", peak); }
         while ((dead = waitpid(-1, &status, WNOHANG)) > 0)
             for (int i = 0; i < ns; i++) if (S[i].pid == dead)
-                fprintf(stderr, "init: %s exited, %s %d\n", S[i].name, WIFSIGNALED(status) ? "signal" : "code",
+                fprintf(stderr, "init: %s exited with %d guest processes left, %s %d\n", S[i].name, now, WIFSIGNALED(status) ? "signal" : "code",
                         WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
         if (ready <= 0) continue;
         if (p[1].revents) { if (touch >= 0) close(touch); touch = accept(in, 0, 0); }
