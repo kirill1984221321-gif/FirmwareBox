@@ -38,7 +38,7 @@ object Guest23 {
                 procs += ProcessBuilder(File(lib, "libbinderd32.so").path, sock).redirectErrorStream(true)
                     .redirectOutput(File(root, "binderd.log")).start()
                 Thread.sleep(300)
-                val init = ProcessBuilder(File(lib, "libinit32.so").path, root.path, engine.path, "servicemanager", "zygote")
+                val init = ProcessBuilder(File(lib, "libinit32.so").path, root.path, engine.path, "servicemanager", "vold", "netd", "installd", "zygote")
                 init.environment().apply { put("GUEST_BINDER", sock); put("TMPDIR", tmp.path); put("INIT_QUIT_ON_EOF", "1") }
                 val p = init.redirectErrorStream(true).redirectOutput(File(root, "init.log")).start()
                 procs += p; input = p.outputStream
@@ -90,7 +90,9 @@ object Guest23 {
         logcat(files)
         Vm.log = Vm.log.takeLast(2000)
         root.listFiles().orEmpty().filter { it.name.endsWith(".log") && it.name !in setOf("out.log", "zygote.log") }.forEach {
-            Vm.add("== ${it.name}\n" + tail(it, 4000).takeLast(6).joinToString("\n"))
+            val lines = tail(it, 20000)
+            val exits = lines.filter { l -> " exited, " in l }
+            Vm.add("== ${it.name}\n" + (exits + lines.takeLast(6)).joinToString("\n") { l -> l.take(160) })
         }
         val own = File("/proc").listFiles().orEmpty().filter { d -> d.name.toIntOrNull() != null &&
             runCatching { File(d, "cmdline").readText().let { "senses" in it || "libinit32" in it } }.getOrDefault(false) }

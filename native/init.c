@@ -15,10 +15,11 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 struct info { char name[32]; volatile uint32_t serial; char value[92]; };
 struct area { volatile uint32_t count, serial; uint32_t magic, version, reserved[4], toc[247]; };
 static struct area *A; static int area_fd; static const char *root, *engine;
-static struct svc { char name[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started; char groups[128]; } S[64]; static int ns;
+static struct svc { char name[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started, pid; char groups[128]; } S[64]; static int ns;
 
 static void setprop(const char *k, const char *v) {
     if (strlen(k) >= 32 || strlen(v) >= 92) return;
@@ -77,7 +78,7 @@ static void start(const char *name) {
     if (s->started) return;
     s->started = 1;
     fprintf(stderr, "init: start %s uid=%d gid=%d sockets=%d\n", name, s->uid, s->gid, s->nsock);
-    if (fork()) return;
+    if ((s->pid = fork())) return;
     const char *traced = getenv("INIT_STRACE");   /* diagnostics: guest syscall trace of one service and its children */
     if (traced && !strcmp(traced, name)) setenv("QEMU_STRACE", "1", 1);
     char v[1200], k[96], *av[32]; int n = 0;
@@ -132,7 +133,12 @@ int main(int argc, char **argv) {
     for (int i = 3; i < argc; i++) { start(argv[i]); sleep(i == 3 ? 3 : 1); }
     for (;;) {
         struct pollfd p[3] = { { ps, POLLIN, 0 }, { in, POLLIN, 0 }, { quit_on_eof ? 0 : -1, POLLIN, 0 } };
-        if (poll(p, 3, -1) < 0) continue;
+        int ready = poll(p, 3, 2000), status, dead;
+        while ((dead = waitpid(-1, &status, WNOHANG)) > 0)
+            for (int i = 0; i < ns; i++) if (S[i].pid == dead)
+                fprintf(stderr, "init: %s exited, %s %d\n", S[i].name, WIFSIGNALED(status) ? "signal" : "code",
+                        WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+        if (ready <= 0) continue;
         if (p[1].revents) { if (touch >= 0) close(touch); touch = accept(in, 0, 0); }
         if (p[2].revents) {
             char ev[512]; ssize_t n = read(0, ev, sizeof ev);
