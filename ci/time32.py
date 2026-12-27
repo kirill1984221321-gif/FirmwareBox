@@ -89,3 +89,14 @@ s = s[:m.end()] + f'''    if ({sig} == SIGSYS && {info}->si_code == 1 /* SYS_SEC
     }}
 ''' + s[m.end():]
 open(p, 'w').write(s)
+
+# QEMU only installs its host handler for core-dump signals, so SIGSYS would keep the default (kill).
+# Install it at start-up and do not let a guest sigaction() remove it.
+s = open(p).read()
+a = '        sigact_table[tsig - 1]._sa_handler = thand;\n    }\n'
+assert s.count(a) == 1, 'signal_init loop'
+s = s.replace(a, a + '    sigaction(SIGSYS, &act, NULL);\n')
+b = 'if (host_sig != SIGSEGV && host_sig != SIGBUS) {'
+assert b in s, 'do_sigaction guard'
+s = s.replace(b, 'if (host_sig != SIGSEGV && host_sig != SIGBUS && host_sig != SIGSYS) {')
+open(p, 'w').write(s)
