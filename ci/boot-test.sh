@@ -39,7 +39,7 @@ script -qec "timeout -s KILL 60 qemu-arm $E32 -L $R $R/futex-test" /tmp/fx.log >
 echo "::notice::futex%0A$(msg /tmp/fx.log)"
 gcc -O1 -Wall native/init.c -o /tmp/init || exit 1
 printf '#!/bin/sh\nexec %s %s "$@"\n' $(command -v qemu-arm) $E32 >/tmp/engine; chmod +x /tmp/engine
-timeout -s KILL 260 /tmp/init $R /tmp/engine vold netd installd zygote >/tmp/init.log 2>&1 &
+timeout -s KILL 260 /tmp/init $R /tmp/engine vold netd installd media zygote >/tmp/init.log 2>&1 &
 sleep 45
 : >/tmp/sums; best=0
 for i in $(seq 1 30); do sleep 5

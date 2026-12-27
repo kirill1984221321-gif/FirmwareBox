@@ -38,18 +38,24 @@ object Guest23 {
                 procs += ProcessBuilder(File(lib, "libbinderd32.so").path, sock).redirectErrorStream(true)
                     .redirectOutput(File(root, "binderd.log")).start()
                 Thread.sleep(300)
-                val init = ProcessBuilder(File(lib, "libinit32.so").path, root.path, engine.path, "servicemanager", "vold", "netd", "installd", "zygote")
+                val init = ProcessBuilder(File(lib, "libinit32.so").path, root.path, engine.path, "servicemanager", "vold", "netd", "installd", "media", "zygote")
                 init.environment().apply { put("GUEST_BINDER", sock); put("TMPDIR", tmp.path); put("INIT_QUIT_ON_EOF", "1") }
                 val p = init.redirectErrorStream(true).redirectOutput(File(root, "init.log")).start()
                 procs += p; input = p.outputStream
                 Vm.add("Android 2.3 is booting; the first start takes several minutes")
-                val bmp = android.graphics.Bitmap.createBitmap(480, 800, android.graphics.Bitmap.Config.RGB_565)
-                val bytes = ByteArray(768000)
+                // the guest draws into fb0 through shared memory: map the same pages and show every change
+                val mapped = java.io.RandomAccessFile(fb, "r").use {
+                    it.channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, 768000) }
+                val frames = Array(2) { android.graphics.Bitmap.createBitmap(480, 800, android.graphics.Bitmap.Config.RGB_565) }
+                var now = ByteArray(768000); var shown = ByteArray(768000); var next = 0
                 while (booted) {
-                    java.io.RandomAccessFile(fb, "r").use { it.readFully(bytes) }
-                    bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes))
-                    screen = bmp.copy(android.graphics.Bitmap.Config.RGB_565, false)
-                    Thread.sleep(100)
+                    mapped.position(0); mapped.get(now)
+                    if (!now.contentEquals(shown)) {
+                        frames[next].copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(now))
+                        screen = frames[next]; next = 1 - next
+                        val t = shown; shown = now; now = t
+                    }
+                    Thread.sleep(33)
                 }
             }.onFailure { Vm.add("Android 2.3: $it") }
             stop()
