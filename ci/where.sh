@@ -9,9 +9,10 @@ python3 - <<'P'
 import glob, re, subprocess
 libs = []
 for f in glob.glob('/tmp/lib/*.so'):
-    for l in subprocess.run(['readelf', '-lW', f], capture_output=True, text=True).stdout.splitlines():
-        p = l.split()
-        if p[:1] == ['LOAD'] and 'E' in p[6:-1]: libs.append((int(p[2], 16), int(p[5], 16), f))
+    d = open(f, 'rb').read()
+    if d[-4:] == b'PRE ':   # Android prelinker: load address is stored at the end of the file
+        libs.append((int.from_bytes(d[-8:-4], 'little'), len(d), f))
+print('::notice::libraries %d prelinked %d' % (len(glob.glob('/tmp/lib/*.so')), len(libs)))
 for a in (0xa8114cca, 0xa8216666):
     for base, size, f in libs:
         if base <= a < base + size:
