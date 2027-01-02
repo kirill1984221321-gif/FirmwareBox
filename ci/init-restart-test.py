@@ -70,8 +70,10 @@ def main():
             os.makedirs(os.path.join(root, "system", "lib"), exist_ok=True)
             for name in ("default.prop", "init.goldfish.rc"):
                 open(os.path.join(root, name), "w").close()
+            with open(os.path.join(root, "extra.rc"), "w") as rc:
+                rc.write('on boot && property:sys.fwbox.boot_action=1\\n    setprop sys.fwbox.compound_trigger fired\\n')
             with open(os.path.join(root, "init.rc"), "w") as rc:
-                rc.write("on boot\\n    setprop sys.fwbox.boot_action 1\\non property:sys.fwbox.boot_action=1\\n    setprop sys.fwbox.property_action fired\\n")
+                rc.write('import /extra.rc\\non boot\\n    setprop sys.fwbox.boot_action 1\\n    setprop sys.fwbox.quoted "hello world"\\n    class_start core\\non property:sys.fwbox.boot_action=1\\n    setprop sys.fwbox.property_action fired\\nservice test-service /system/bin/test-service\\n    class core\\n')
             os.makedirs(os.path.join(root, "system"), exist_ok=True)
             open(os.path.join(root, "system", "build.prop"), "w").close()
             env = os.environ.copy()
@@ -93,6 +95,8 @@ def main():
                 wait_for(prop_path, proc)
                 wait_property(area_path, "sys.fwbox.boot_action", "1", proc)
                 wait_property(area_path, "sys.fwbox.property_action", "fired", proc)
+                wait_property(area_path, "sys.fwbox.compound_trigger", "fired", proc)
+                wait_property(area_path, "sys.fwbox.quoted", "hello world", proc)
                 wait_property(area_path, "init.svc.test-service", "running", proc)
 
                 # Connect before writing: init forwards app input records to this socket.
