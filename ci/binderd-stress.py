@@ -120,7 +120,7 @@ def main():
         path = os.path.join(td, "binder.sock")
         log = open(os.path.join(td, "binderd.log"), "wb")
         env = os.environ.copy()
-        env["BINDERD_RELEASE"] = "1"
+        env["BINDERD_RELEASE"] = "1"\n        env["BINDERD_TRACE"] = "1"
         proc = subprocess.Popen([daemon, path], stdout=log, stderr=subprocess.STDOUT, env=env)
         a = b = owner_looper = None
         try:
@@ -352,6 +352,8 @@ def main():
                     proc.kill()
                     proc.wait()
             log.close()
+            if os.environ.get("BINDERD_TRACE"):
+                print(open(log.name, "rb").read().decode("utf-8", "replace"))
             if proc.returncode not in (0, -signal.SIGTERM):
                 raise AssertionError(f"binderd exited unexpectedly with {proc.returncode}; see {td}/binderd.log")
 
