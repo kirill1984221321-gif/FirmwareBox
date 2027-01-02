@@ -1,0 +1,60 @@
+package dev.fwbox
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TouchProtocolTest {
+    private fun events(bytes: ByteArray): List<Triple<Int, Int, Int>> {
+        assertEquals(0, bytes.size % 16)
+        val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        return buildList {
+            while (b.remaining() >= 16) {
+                b.int; b.int
+                add(Triple(b.short.toInt() and 0xffff, b.short.toInt() and 0xffff, b.int))
+            }
+        }
+    }
+
+    @Test fun emptyFrameReleasesAllContacts() {
+        val result = events(TouchProtocol.encode(emptyList(), 480, 800))
+        assertEquals(listOf(Triple(0, 0, 0)), result)
+    }
+
+    @Test fun oneFingerProducesCompleteProtocolAFrame() {
+        val result = events(TouchProtocol.encode(listOf(TouchProtocol.Point(12, 34)), 480, 800))
+        assertEquals(4, result.size)
+        assertEquals(Triple(3, 0x30, 8), result[0])
+        assertEquals(Triple(3, 0x35, 12), result[1])
+        assertEquals(Triple(3, 0x36, 34), result[2])
+        assertEquals(Triple(0, 2, 0), result[3])
+    }
+
+    @Test fun multipleFingersAreSeparatedAndFrameIsTerminated() {
+        val result = events(TouchProtocol.encode(
+            listOf(TouchProtocol.Point(20, 30), TouchProtocol.Point(400, 700)), 480, 800
+        ))
+        assertEquals(9, result.size)
+        assertEquals(Triple(0, 2, 0), result[3])
+        assertEquals(Triple(3, 0x35, 400), result[5])
+        assertEquals(Triple(0, 2, 0), result[7])
+        assertEquals(Triple(0, 0, 0), result[8])
+    }
+
+    @Test fun coordinatesAreClampedToCurrentGuestResolution() {
+        val result = events(TouchProtocol.encode(
+            listOf(TouchProtocol.Point(-100, 9000)), 320, 480
+        ))
+        assertEquals(Triple(3, 0x35, 0), result[1])
+        assertEquals(Triple(3, 0x36, 479), result[2])
+    }
+
+    @Test fun rejectsInvalidResolutionAndTooManyContacts() {
+        assertTrue(runCatching { TouchProtocol.encode(emptyList(), 0, 800) }.isFailure)
+        assertTrue(runCatching {
+            TouchProtocol.encode(List(11) { TouchProtocol.Point(0, 0) }, 480, 800)
+        }.isFailure)
+    }
+}
