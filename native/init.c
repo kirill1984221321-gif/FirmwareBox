@@ -74,7 +74,7 @@ static void rc(const char *rel) {
         else if (s && !strcmp(w[0], "setenv") && n > 2 && s->nenv < 8) {
             char *entry = NULL;
             if (asprintf(&entry, "%s=%s", w[1], w[2]) >= 0) s->env[s->nenv++] = entry;
-            else fprintf(stderr, "init: out of memory parsing setenv for %s\\n", s->name);
+            else fprintf(stderr, "init: out of memory parsing setenv for %s\n", s->name);
         }
         else if (action && !strcmp(w[0], "setprop") && n > 2 && w[2][0] != '$') setprop(w[1], w[2]);
         else if (action && !strcmp(w[0], "mkdir") && n > 1 && w[1][0] == '/') { char d[1024]; snprintf(d, sizeof d, "%s%s", root, w[1]); mkdir(d, 0771); }
@@ -101,7 +101,7 @@ static void start(const char *name) {
     if (child < 0) { perror("init: fork"); return; }
     s->started = 1;
     s->pid = child;
-    fprintf(stderr, "init: start %s uid=%d gid=%d sockets=%d\\n", name, s->uid, s->gid, s->nsock);
+    fprintf(stderr, "init: start %s uid=%d gid=%d sockets=%d\n", name, s->uid, s->gid, s->nsock);
     if (child > 0) return;
     s->pid = 0;
     const char *traced = getenv("INIT_STRACE");   /* diagnostics: guest syscall trace of one service and its children */
