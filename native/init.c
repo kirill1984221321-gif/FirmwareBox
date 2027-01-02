@@ -23,7 +23,7 @@
 #include <time.h>
 struct info { char name[32]; volatile uint32_t serial; char value[92]; };
 struct area { volatile uint32_t count, serial; uint32_t magic, version, reserved[4], toc[247]; };
-struct action { char trigger[128]; char *argv[32][24]; int argc[32], ncmd, queued; };
+struct action { char trigger[256]; char *argv[32][24]; int argc[32], ncmd, queued; };
 static struct action Actions[128]; static int nactions;
 static struct area *A; static int area_fd; static const char *root, *engine;
 static struct svc { char name[32], class[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started, pid, oneshot, disabled, stopping, critical; time_t restart_at; char groups[128]; } S[64]; static int ns;
