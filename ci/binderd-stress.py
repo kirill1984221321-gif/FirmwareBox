@@ -205,10 +205,13 @@ def main():
             # the daemon may release its owner-side references.
             frame(a, SB_REF, struct.pack("<II", 4, handle))
             owner_ops = []
-            for _ in range(2):
+            for index in range(2):
                 owner_ref, owner_fds = expect(b_looper, SB_R_REF)
                 assert not owner_fds
                 owner_ops.append(PC.unpack(owner_ref)[0])
+                if index == 0:
+                    # Binder loopers consume one work item per wait cycle.
+                    frame(b_looper, SB_WAIT)
             assert sorted(owner_ops) == [2, 3], f"buffer pin did not release owner refs: {owner_ops}"
 
             death_cookie = 0xDEADBEEF12345678
