@@ -29,6 +29,9 @@ static struct svc { char name[32], class[32], *argv[24], *sock[4], *env[8]; int 
 static char imported[32][256]; static int nimported, rc_depth;
 static char fired_events[32][64]; static int nfired_events;
 static void queue_property(const char *key, const char *value);
+static void start(const char *name);
+static void stop(const char *name);
+static void setprop(const char *key, const char *value);
 static void class_start(const char *name) {
     for (int i = 0; i < ns; i++)
         if (!strcmp(S[i].class, name) && !S[i].disabled) start(S[i].name);
