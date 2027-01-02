@@ -11,5 +11,7 @@ jobs:
           RUN=$(gh run list -w apk -s success -L1 --json databaseId -q '.[0].databaseId')
           gh run download $RUN -n ae32 -D app/src/main
           git clone -q --depth 1 https://github.com/Istratii-tech/SENSES.git /tmp/senses
+          git -C /tmp/senses fetch -q --depth 1 origin 0ec68b7a6733e01174f9a768a0c2410a0871fd67
+          git -C /tmp/senses checkout -q FETCH_HEAD
           sudo apt-get update -q && sudo apt-get install -yq qemu-user >/dev/null
           bash ci/boot-test.sh
