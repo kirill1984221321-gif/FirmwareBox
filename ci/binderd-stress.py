@@ -12,11 +12,11 @@ import time
 
 MAGIC = 0x53420000
 MAX_FDS = 253
-SB_HELLO, SB_SET_CTX_MGR, SB_TRANSACT, SB_REPLY = 1, 2, 4, 5
+SB_HELLO, SB_SET_CTX_MGR, SB_SET_MAX_THREADS, SB_TRANSACT, SB_REPLY = 1, 2, 3, 4, 5
 SB_REF_DONE, SB_LOOPER, SB_DEATH, SB_DEAD_DONE = 7, 8, 9, 10
 SB_WAIT, SB_BYE, SB_ASYNC_DONE, SB_NODE_FREE = 11, 13, 14, 15
 SB_R_OK, SB_R_TRANSACTION, SB_R_REPLY = 64, 66, 67
-SB_R_COMPLETE, SB_R_DEAD_REPLY, SB_R_REF, SB_R_DEAD_BINDER, SB_R_CLEAR_DEATH_DONE, SB_R_ACK = 68, 69, 71, 73, 74, 75
+SB_R_COMPLETE, SB_R_DEAD_REPLY, SB_R_REF, SB_R_SPAWN, SB_R_DEAD_BINDER, SB_R_CLEAR_DEATH_DONE, SB_R_ACK = 68, 69, 71, 72, 73, 74, 75
 TF_ONE_WAY, TF_ACCEPT_FDS = 1, 16
 BINDER, HANDLE, FD = 0x73622A85, 0x73682A85, 0x66642A85
 HEADER = struct.Struct("<IHHII")
@@ -129,6 +129,7 @@ def main():
             hello(a, 41001)
             frame(a, SB_SET_CTX_MGR)
             expect(a, SB_R_OK)
+            frame(a, SB_SET_MAX_THREADS, struct.pack("<I", 2))
             frame(a, SB_LOOPER, struct.pack("<I", 1))
             frame(a, SB_WAIT)
 
@@ -194,6 +195,28 @@ def main():
             returned = OBJ.unpack_from(nested_data)
             assert returned[0] == BINDER, f"home object was not translated back: {returned}"
             frame(b, SB_NODE_FREE, PC.pack(1, 0, returned[2], returned[3]))
+
+            # A's only looper is blocked awaiting B's nested reply. A second
+            # client queues work for A; the daemon must request another looper.
+            frame(a, SB_WAIT)
+            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            c.connect(path)
+            hello(c, 41003)
+            frame(c, SB_TRANSACT, transaction(0, 150, 0))
+            drain_ack(c)
+            expect(a, SB_R_SPAWN)
+
+            a2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            a2.connect(path)
+            hello(a2, 41001)
+            frame(a2, SB_LOOPER, struct.pack("<I", 0))
+            frame(a2, SB_WAIT)
+            expect(a2, SB_R_TRANSACTION)
+            frame(a2, SB_REPLY, transaction(0, 0, 0))
+            drain_ack(a2)
+            expect(c, SB_R_REPLY)
+            c.close()
+
             frame(b, SB_REPLY, transaction(0, 0, 0))
             drain_ack(b)
             expect(a, SB_R_REPLY)
@@ -202,6 +225,8 @@ def main():
             frame(a, SB_REPLY, transaction(0, 0, 0))
             drain_ack(a)
             expect(b, SB_R_REPLY)
+            frame(a2, SB_BYE)
+            a2.close()
 
             # Exercise one-way serialization and its explicit completion signal.
             frame(a, SB_WAIT)
