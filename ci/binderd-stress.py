@@ -119,7 +119,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="binderd-stress-") as td:
         path = os.path.join(td, "binder.sock")
         log = open(os.path.join(td, "binderd.log"), "wb")
-        env = os.environ.copy()\n        env["BINDERD_RELEASE"] = "1"\n        proc = subprocess.Popen([daemon, path], stdout=log, stderr=subprocess.STDOUT, env=env)
+        env = os.environ.copy()
+        env["BINDERD_RELEASE"] = "1"
+        proc = subprocess.Popen([daemon, path], stdout=log, stderr=subprocess.STDOUT, env=env)
         a = b = None
         try:
             deadline = time.monotonic() + 5
