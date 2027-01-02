@@ -120,7 +120,8 @@ def main():
         path = os.path.join(td, "binder.sock")
         log = open(os.path.join(td, "binderd.log"), "wb")
         env = os.environ.copy()
-        env["BINDERD_RELEASE"] = "1"\n        env["BINDERD_TRACE"] = "1"
+        env["BINDERD_RELEASE"] = "1"
+        env["BINDERD_TRACE"] = "1"
         proc = subprocess.Popen([daemon, path], stdout=log, stderr=subprocess.STDOUT, env=env)
         a = b = owner_looper = None
         try:
