@@ -16,7 +16,7 @@
 #define NC 1024
 #define NN 8192
 struct msg { struct msg *next; int type, pid, node, oneway, len, nfds, fds[SB_MAXFDS]; struct conn *from; char b[]; };
-static struct conn { int fd, pid, uid, waiting, looper, awaiting, async_node, depth, have, nfds, fds[SB_MAXFDS]; int cap; uint32_t out_seq; char *buf; struct conn *in[32]; int in_node[32]; } C[NC];
+static struct conn { int fd, pid, uid, waiting, looper, awaiting, async_node, depth, have, nfds, fds[SB_MAXFDS]; int cap; uint32_t out_seq, max_threads; int max_threads_set, spawn_pending; char *buf; struct conn *in[32]; int in_node[32]; } C[NC];
 static struct node { int pid; uint64_t ptr, cookie; int strong, weak, held_s, held_w, busy, pend_s, pend_w, calls; } N[NN]; static int nn = 1;   /* node 0 = context manager */
 static struct link { struct link *next; int pid, node; uint64_t cookie; int s, w; } *H[NN], *D;
 static struct msg *Q;   /* work for any looper of a process */
@@ -136,6 +136,27 @@ static void hold_returned_nodes(int pid, int type, const void *body, int len) {
         }
     }
 }
+/* Ask an existing guest looper to create another Binder thread when all
+ * current loopers are occupied by synchronous work. The new thread announces
+ * itself with SB_LOOPER; that registration consumes one outstanding request. */
+static void request_looper(int pid) {
+    uint32_t maximum = 15;
+    int registered = 0, requested = 0;
+    struct conn *target = 0;
+    for (int i = 0; i < NC; i++) {
+        struct conn *c = &C[i];
+        if (c->fd < 0 || c->pid != pid) continue;
+        if (c->max_threads_set) maximum = c->max_threads;
+        if (c->looper) {
+            registered++;
+            if (!c->spawn_pending && !target) target = c;
+        }
+        if (c->spawn_pending) requested++;
+    }
+    if (!target || (uint32_t)(registered + requested) >= maximum) return;
+    target->spawn_pending = 1;
+    if (put(target, SB_R_SPAWN, 0, 0, 0, 0) < 0) target->spawn_pending = 0;
+}
 static void deliver(struct conn *t, struct msg *m) {
     if (put(t, m->type, m->b, m->len, m->fds, m->nfds) < 0) { if (t && t->fd >= 0) shutdown(t->fd, SHUT_RDWR); }
     else hold_returned_nodes(t->pid, m->type, m->b, m->len);
@@ -149,7 +170,10 @@ static void flush(void) {
         if (!(call && m->oneway && N[m->node].busy))
             /* like the driver: process work goes only to an idle looper, never to a thread awaiting a reply */
             for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == m->pid && C[i].waiting && C[i].looper && !C[i].awaiting && !C[i].depth) { t = &C[i]; break; }
-        if (!t) { p = &m->next; continue; }
+        if (!t) {
+            if (call) request_looper(m->pid);
+            p = &m->next; continue;
+        }
         *p = m->next; t->waiting = 0;
         if (call && m->oneway) { N[m->node].busy = 1; t->async_node = m->node + 1; }
         else if (call && t->depth < 32) { t->in_node[t->depth] = m->node; t->in[t->depth++] = m->from; }
@@ -333,6 +357,12 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         uint32_t guest_pid = ((struct sb_hello *)b)->pid;
         if (!guest_pid || guest_pid > INT_MAX) { drop(c); break; }
         c->pid = (int)guest_pid;
+        c->max_threads = 15;
+        for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == c->pid) {
+            c->max_threads = C[i].max_threads;
+            c->max_threads_set = C[i].max_threads_set;
+            break;
+        }
         c->uid = service_uid(c->pid, ((struct sb_hello *)b)->uid);
         put(c, SB_R_OK, 0, 0, 0, 0); break;
     case SB_SET_CTX_MGR: N[0] = (struct node){ .pid = c->pid }; put(c, SB_R_OK, 0, 0, 0, 0); fprintf(stderr, "binderd: context manager pid %d\n", c->pid); break;
@@ -340,9 +370,25 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
     case SB_LOOPER: {
         uint32_t state; memcpy(&state, b, sizeof state);
         if (state > 2) { drop(c); break; }
-        c->looper = state != 2; break;
+        c->looper = state != 2;
+        if (state == 2) c->spawn_pending = 0;
+        else {
+            if (c->spawn_pending) c->spawn_pending = 0;
+            else for (int i = 0; i < NC; i++) {
+                if (&C[i] != c && C[i].fd >= 0 && C[i].pid == c->pid && C[i].spawn_pending) {
+                    C[i].spawn_pending = 0; break;
+                }
+            }
+        }
+        break;
     }
-    case SB_SET_MAX_THREADS: /* The shim carries this for protocol parity. */ break;
+    case SB_SET_MAX_THREADS: {
+        uint32_t maximum; memcpy(&maximum, b, sizeof maximum);
+        for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == c->pid) {
+            C[i].max_threads = maximum; C[i].max_threads_set = 1;
+        }
+        break;
+    }
     case SB_DEAD_DONE: {
         uint64_t cookie; memcpy(&cookie, b, sizeof cookie);
         for (struct link **p = &D; *p; p = &(*p)->next) {
