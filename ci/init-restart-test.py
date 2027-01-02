@@ -18,6 +18,21 @@ def wait_for(path, proc, timeout=4):
         time.sleep(0.01)
     raise AssertionError(f"init did not create {path}")
 
+def group_members(pgid):
+    members = []
+    for item in os.listdir("/proc"):
+        if not item.isdigit():
+            continue
+        try:
+            stat = open(f"/proc/{item}/stat").read()
+            fields = stat[stat.rfind(")") + 2:].split()
+            state, group = fields[0], int(fields[2])
+            if group == pgid and state != "Z":
+                members.append((int(item), state))
+        except (OSError, ValueError, IndexError):
+            continue
+    return members
+
 def main():
     init = os.path.abspath("out/init-asan")
     cycles = 8
@@ -79,13 +94,12 @@ def main():
                     proc.wait(timeout=2)
                     raise AssertionError(f"init cycle {i} did not stop promptly")
                 assert proc.returncode == -signal.SIGKILL, f"unexpected init stop status {proc.returncode}"
-                try:
-                    os.killpg(proc.pid, 0)
-                except ProcessLookupError:
-                    pass
-                else:
-                    # A process group with a surviving child is a leaked guest.
-                    raise AssertionError(f"guest process group survived Stop cycle {i}")
+                end = time.monotonic() + 1.5
+                members = group_members(proc.pid)
+                while members and time.monotonic() < end:
+                    time.sleep(0.05)
+                    members = group_members(proc.pid)
+                assert not members, f"guest processes survived Stop cycle {i}: {members}"
             finally:
                 if proc.poll() is None:
                     try:
@@ -95,9 +109,9 @@ def main():
                     proc.wait(timeout=2)
                 if proc.stdout:
                     proc.stdout.close()
-            for suffix in (".",):
-                pass
         fd_end = len(os.listdir("/proc/self/fd"))
+        asan_logs = [p for p in os.listdir(td) if p.startswith("asan-")]
+        assert not asan_logs, f"ASan/UBSan reported init errors: {asan_logs}"
         assert fd_end <= fd_start + 1, f"init test leaked parent FDs: {fd_start} -> {fd_end}"
     print(f"INIT_RESTART_OK cycles={cycles} touch=forwarded property=accepted fd_before={fd_start} fd_after={fd_end}")
 
