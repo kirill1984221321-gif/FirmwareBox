@@ -13,7 +13,7 @@ import time
 MAGIC = 0x53420000
 MAX_FDS = 253
 SB_HELLO, SB_SET_CTX_MGR, SB_SET_MAX_THREADS, SB_TRANSACT, SB_REPLY = 1, 2, 3, 4, 5
-SB_REF_DONE, SB_LOOPER, SB_DEATH, SB_DEAD_DONE = 7, 8, 9, 10
+SB_REF, SB_REF_DONE, SB_LOOPER, SB_DEATH, SB_DEAD_DONE = 6, 7, 8, 9, 10
 SB_WAIT, SB_UNWAIT, SB_BYE, SB_ASYNC_DONE, SB_NODE_FREE = 11, 12, 13, 14, 15
 SB_R_OK, SB_R_ERROR, SB_R_TRANSACTION, SB_R_REPLY = 64, 65, 66, 67
 SB_R_COMPLETE, SB_R_DEAD_REPLY, SB_R_REF, SB_R_SPAWN, SB_R_DEAD_BINDER, SB_R_CLEAR_DEATH_DONE, SB_R_ACK = 68, 69, 71, 72, 73, 74, 75
@@ -119,7 +119,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="binderd-stress-") as td:
         path = os.path.join(td, "binder.sock")
         log = open(os.path.join(td, "binderd.log"), "wb")
-        proc = subprocess.Popen([daemon, path], stdout=log, stderr=subprocess.STDOUT)
+        env = os.environ.copy()\n        env["BINDERD_RELEASE"] = "1"\n        proc = subprocess.Popen([daemon, path], stdout=log, stderr=subprocess.STDOUT, env=env)
         a = b = None
         try:
             deadline = time.monotonic() + 5
@@ -190,6 +190,18 @@ def main():
             binder = OBJ.unpack_from(payload, 9 * 16)
             assert binder[0] == HANDLE and binder[2] > 0, f"Binder object was not translated to a handle: {binder}"
             handle = binder[2]
+
+            # BC_FREE_BUFFER releases only the temporary buffer pin, not a
+            # persistent strong/weak handle reference. Once the pin is gone,
+            # the daemon may release its owner-side references.
+            frame(a, SB_REF, struct.pack("<II", 4, handle))
+            owner_ops = []
+            for _ in range(2):
+                owner_ref, owner_fds = expect(b, SB_R_REF)
+                assert not owner_fds
+                owner_ops.append(PC.unpack(owner_ref)[0])
+            assert sorted(owner_ops) == [2, 3], f"buffer pin did not release owner refs: {owner_ops}"
+
             death_cookie = 0xDEADBEEF12345678
             # Repeated request/clear cycles must free the death-watch allocations.
             for i in range(24):
