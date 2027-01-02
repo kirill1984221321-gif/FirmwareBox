@@ -53,7 +53,9 @@ static uint32_t handle_for(int pid, int node) {
     if (!node) return 0;
     uint32_t n = 1; struct link **p = &H[pid % NN];
     for (; *p; p = &(*p)->next) if ((*p)->pid == pid) { if ((*p)->node == node) return (*p)->cookie; n++; }
-    *p = calloc(1, sizeof **p); (*p)->pid = pid; (*p)->node = node; (*p)->cookie = n; return n;
+    *p = calloc(1, sizeof **p);
+    if (!*p) return UINT32_MAX;
+    (*p)->pid = pid; (*p)->node = node; (*p)->cookie = n; return n;
 }
 static int node_of(int pid, uint32_t h) {
     if (!h) return 0;
@@ -61,8 +63,9 @@ static int node_of(int pid, uint32_t h) {
     return -1;
 }
 static void queue(int type, int pid, const void *body, int len) {
-    struct msg *m = calloc(1, sizeof *m + len), **p = &Q;
-    m->type = type; m->pid = pid; m->len = len; memcpy(m->b, body, len);
+    struct msg *m = calloc(1, sizeof *m + (size_t)len), **p = &Q;
+    if (!m) { fprintf(stderr, "binderd: queue allocation failed type=%d pid=%d len=%d\\n", type, pid, len); return; }
+    m->type = type; m->pid = pid; m->len = len; if (len) memcpy(m->b, body, (size_t)len);
     while (*p) p = &(*p)->next;
     *p = m;
 }
@@ -90,6 +93,14 @@ static void ref(int pid, uint32_t h, int strong, int delta) {
     if (!l || (delta < 0 && (strong ? l->s : l->w) <= 0)) return;
     if (strong) { l->s += delta; N[l->node].strong += delta; } else { l->w += delta; N[l->node].weak += delta; }
     if (delta < 0) settle(l->node);
+}
+/* BC_FREE_BUFFER drops the per-process handle's temporary buffer reference,
+ * not the node's global strong/weak count (kernel Binder buffer-release rule). */
+static void ref_buffer(int pid, uint32_t h, int strong) {
+    struct link *l = h ? link_of(pid, h) : 0;
+    if (!l) return;
+    if (strong) { if (l->s > 0) l->s--; }
+    else { if (l->w > 0) l->w--; }
 }
 /* A Binder object translated back to its owning process must stay alive
  * until that process releases the transaction buffer (SB_NODE_FREE). */
@@ -187,7 +198,12 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
             continue;
         }
         if (N[n].pid == pid) { f->type = weak ? BINDER_TYPE_WEAK_BINDER : BINDER_TYPE_BINDER; f->binder = N[n].ptr; f->cookie = N[n].cookie; }
-        else { f->type = weak ? BINDER_TYPE_WEAK_HANDLE : BINDER_TYPE_HANDLE; f->handle = handle_for(pid, n); f->cookie = 0; ref(pid, f->handle, !weak, 1); }
+        else {
+            uint32_t h = handle_for(pid, n);
+            if (h == UINT32_MAX) goto dead;
+            f->type = weak ? BINDER_TYPE_WEAK_HANDLE : BINDER_TYPE_HANDLE;
+            f->handle = h; f->cookie = 0; ref(pid, f->handle, !weak, 1);
+        }
     }
     if (getenv("BINDERD_TRACE")) fprintf(stderr, "%s %d>%d code=%u flags=%x len=%u offs=%u nfds=%d\n", reply ? "R" : "T", c->pid, pid, x->code, x->flags, (unsigned)x->data_size, (unsigned)x->offsets_size, nfds);
     put(c, SB_R_ACK, 0, 0, 0, 0);
@@ -200,10 +216,25 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
         for (struct conn *w = c; w->depth && w->in[w->depth - 1]; w = w->in[w->depth - 1])
             if (w->in[w->depth - 1]->pid == pid) { to = w->in[w->depth - 1]; break; }
     if (to && to->depth < 32) { to->in_node[to->depth] = target; to->in[to->depth++] = c; if (put(to, SB_R_TRANSACTION, body, len, fds, nfds) == 0) hold_returned_nodes(pid, SB_R_TRANSACTION, body, len); else shutdown(to->fd, SHUT_RDWR); goto done; }
-    struct msg *m = calloc(1, sizeof *m + len), **p = &Q;
+    struct msg *m = calloc(1, sizeof *m + (size_t)len), **p = &Q;
+    if (!m) {
+        fprintf(stderr, "binderd: transaction queue allocation failed pid=%d len=%d\\n", c->pid, len);
+        if (!(x->flags & TF_ONE_WAY)) put(c, SB_R_FAILED_REPLY, 0, 0, 0, 0);
+        goto done;
+    }
     m->type = SB_R_TRANSACTION; m->pid = pid; m->len = len; m->from = c; m->node = target;
-    m->oneway = x->flags & TF_ONE_WAY; memcpy(m->b, body, len);
-    for (int i = 0; i < nfds && i < 16; i++) m->fds[m->nfds++] = dup(fds[i]);
+    m->oneway = x->flags & TF_ONE_WAY; memcpy(m->b, body, (size_t)len);
+    for (int i = 0; i < nfds; i++) {
+        int copy = fcntl(fds[i], F_DUPFD_CLOEXEC, 0);
+        if (copy < 0) {
+            fprintf(stderr, "binderd: cannot duplicate transaction fd pid=%d index=%d: %s\\n", c->pid, i, strerror(errno));
+            for (int j = 0; j < m->nfds; j++) close(m->fds[j]);
+            free(m);
+            if (!(x->flags & TF_ONE_WAY)) put(c, SB_R_FAILED_REPLY, 0, 0, 0, 0);
+            goto done;
+        }
+        m->fds[m->nfds++] = copy;
+    }
     while (*p) p = &(*p)->next;
     *p = m; goto done;
 dead:
@@ -243,27 +274,67 @@ static int service_uid(int pid, int uid) {
     for (char *e = env; e < env + n; e += strlen(e) + 1) if (!strncmp(e, "GUEST_UID=", 10)) return atoi(e + 10);
     return uid;
 }
+static int valid_message(const struct sb_hdr *h, int len) {
+    if (len < 0 || h->nfds > SB_MAXFDS) return 0;
+    switch (h->type) {
+    case SB_HELLO: return len == (int)sizeof(struct sb_hello);
+    case SB_SET_CTX_MGR: return len == 0;
+    case SB_SET_MAX_THREADS: return len == (int)sizeof(uint32_t);
+    case SB_TRANSACT: case SB_REPLY: return len >= (int)sizeof(struct sb_txn);
+    case SB_REF: return len == (int)sizeof(struct sb_ref);
+    case SB_REF_DONE: case SB_NODE_FREE: return len == (int)sizeof(struct sb_ptr_cookie);
+    case SB_LOOPER: return len == (int)sizeof(uint32_t);
+    case SB_DEATH: return len == (int)sizeof(struct sb_death);
+    case SB_DEAD_DONE: return len == (int)sizeof(uint64_t);
+    case SB_WAIT: case SB_UNWAIT: case SB_BYE: case SB_ASYNC_DONE: return len == 0;
+    default: return 0;
+    }
+}
 static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
     if (h->nfds > SB_MAXFDS || h->nfds > c->nfds) { fprintf(stderr, "binderd: fd count mismatch pid=%d header=%u received=%d\n", c->pid, h->nfds, c->nfds); drop(c); return; }
     int fds[SB_MAXFDS], nf = h->nfds;
-    memcpy(fds, c->fds, nf * sizeof(int)); memmove(c->fds, c->fds + nf, (c->nfds -= nf) * sizeof(int));
+    memcpy(fds, c->fds, (size_t)nf * sizeof(int)); memmove(c->fds, c->fds + nf, (size_t)(c->nfds -= nf) * sizeof(int));
+    if (!valid_message(h, len) || (nf && h->type != SB_TRANSACT && h->type != SB_REPLY)) {
+        fprintf(stderr, "binderd: invalid message pid=%d type=%u len=%d nfds=%d\\n", c->pid, h->type, len, nf);
+        for (int i = 0; i < nf; i++) close(fds[i]);
+        drop(c);
+        return;
+    }
     switch (h->type) {
-    case SB_HELLO: c->pid = ((struct sb_hello *)b)->pid; c->uid = service_uid(c->pid, ((struct sb_hello *)b)->uid); put(c, SB_R_OK, 0, 0, 0, 0); break;
+    case SB_HELLO:
+        if (!((struct sb_hello *)b)->pid) { drop(c); break; }
+        c->pid = ((struct sb_hello *)b)->pid;
+        c->uid = service_uid(c->pid, ((struct sb_hello *)b)->uid);
+        put(c, SB_R_OK, 0, 0, 0, 0); break;
     case SB_SET_CTX_MGR: N[0] = (struct node){ c->pid, 0, 0 }; put(c, SB_R_OK, 0, 0, 0, 0); fprintf(stderr, "binderd: context manager pid %d\n", c->pid); break;
     case SB_TRANSACT: case SB_REPLY: transact(c, h->type == SB_REPLY, b, len, fds, nf); return;
-    case SB_LOOPER: c->looper = *(int *)b != 2; break;
+    case SB_LOOPER: {
+        uint32_t state; memcpy(&state, b, sizeof state);
+        if (state > 2) { drop(c); break; }
+        c->looper = state != 2; break;
+    }
+    case SB_SET_MAX_THREADS: /* The shim carries this for protocol parity. */ break;
+    case SB_DEAD_DONE: /* Death-obituary acknowledgement; no daemon-side state. */ break;
     case SB_WAIT: c->waiting = 1; break;
     case SB_UNWAIT: c->waiting = 0; break;
     case SB_DEATH: {
         struct sb_death *d = (void *)b; int n = node_of(c->pid, d->handle);
-        if (d->op == 0 && n >= 0) { struct link *l = calloc(1, sizeof *l); *l = (struct link){ D, c->pid, n, d->cookie }; D = l; }
-        else if (d->op == 1) { for (struct link **p = &D; *p; p = &(*p)->next) if ((*p)->pid == c->pid && (*p)->cookie == d->cookie) { *p = (*p)->next; break; }
+        if (d->op > 1 || n < 0) { drop(c); break; }
+        if (d->op == 0) {
+            struct link *l = calloc(1, sizeof *l);
+            if (!l) { drop(c); break; }
+            *l = (struct link){ D, c->pid, n, d->cookie }; D = l;
+        } else if (d->op == 1) { for (struct link **p = &D; *p; p = &(*p)->next) if ((*p)->pid == c->pid && (*p)->cookie == d->cookie) { *p = (*p)->next; break; }
             put(c, SB_R_CLEAR_DEATH_DONE, &d->cookie, 8, 0, 0); }
         break; }
     case SB_REF: {
         struct sb_ref *r = (void *)b;
+        if (r->op > SB_REF_DECREFS_BUF) { drop(c); break; }
         int strong = r->op == SB_REF_ACQUIRE || r->op == SB_REF_RELEASE || r->op == SB_REF_RELEASE_BUF;
-        ref(c->pid, r->handle, strong, r->op == SB_REF_INCREFS || r->op == SB_REF_ACQUIRE ? 1 : -1);
+        if (r->op == SB_REF_RELEASE_BUF || r->op == SB_REF_DECREFS_BUF)
+            ref_buffer(c->pid, r->handle, strong);
+        else
+            ref(c->pid, r->handle, strong, r->op == SB_REF_INCREFS || r->op == SB_REF_ACQUIRE ? 1 : -1);
         break; }
     case SB_ASYNC_DONE:
         if (c->async_node) { int n = c->async_node - 1; N[n].busy = 0; c->async_node = 0; call_done(n); }
@@ -271,6 +342,7 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
     case SB_REF_DONE: {
         if (len != (int)sizeof(struct sb_ptr_cookie)) break;
         struct sb_ptr_cookie *d = (void *)b;
+        if (d->op > SB_REF_ACQUIRE) { drop(c); break; }
         for (int n = 1; n < nn; n++) if (N[n].pid == c->pid && N[n].ptr == d->ptr && N[n].cookie == d->cookie) {
             int *pend = d->op == SB_REF_INCREFS ? &N[n].pend_w : &N[n].pend_s;
             if (*pend > 0) (*pend)--;
@@ -281,6 +353,7 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
     case SB_NODE_FREE: {
         if (len != (int)sizeof(struct sb_ptr_cookie)) break;
         struct sb_ptr_cookie *d = (void *)b;
+        if (d->op > 1) { drop(c); break; }
         for (int n = 1; n < nn; n++) {
             if (N[n].pid == c->pid && N[n].ptr == d->ptr && N[n].cookie == d->cookie) {
                 int *refs = d->op ? &N[n].strong : &N[n].weak;
@@ -321,7 +394,12 @@ int main(int argc, char **argv) {
         for (int k = 1; k < n; k++) {
             struct conn *c = &C[map[k]];
             if (!p[k].revents || c->fd != p[k].fd) continue;
-            if (c->cap - c->have < 65536) c->buf = realloc(c->buf, c->cap = c->have + 131072);
+            if (c->cap - c->have < 65536) {
+                int next_cap = c->have + 131072;
+                char *next = realloc(c->buf, (size_t)next_cap);
+                if (!next) { fprintf(stderr, "binderd: receive buffer allocation failed\\n"); drop(c); break; }
+                c->buf = next; c->cap = next_cap;
+            }
             char ctl[CMSG_SPACE(SB_MAXFDS * sizeof(int))];
             struct iovec v = { c->buf + c->have, c->cap - c->have };
             struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = sizeof ctl };
@@ -349,9 +427,21 @@ int main(int argc, char **argv) {
             struct sb_hdr h;
             while (c->fd >= 0 && c->have >= (int)sizeof h) {
                 memcpy(&h, c->buf, sizeof h);
-                if (h.len < sizeof h || h.len > 4u << 20) { drop(c); break; }
-                if (c->have < (int)h.len) { if (c->cap < (int)h.len) c->buf = realloc(c->buf, c->cap = h.len + 65536); break; }
-                char *copy = malloc(h.len); memcpy(copy, c->buf, h.len);
+                if ((h.flags & SB_F_MAGIC_MASK) != SB_F_MAGIC || h.len < sizeof h || h.len > (4u << 20)) {
+                    fprintf(stderr, "binderd: bad frame header pid=%d len=%u flags=%08x\\n", c->pid, h.len, h.flags);
+                    drop(c); break;
+                }
+                if (c->have < (int)h.len) {
+                    if (c->cap < (int)h.len) {
+                        char *next = realloc(c->buf, (size_t)h.len + 65536);
+                        if (!next) { fprintf(stderr, "binderd: frame allocation failed\\n"); drop(c); break; }
+                        c->buf = next; c->cap = (int)h.len + 65536;
+                    }
+                    break;
+                }
+                char *copy = malloc(h.len);
+                if (!copy) { fprintf(stderr, "binderd: message allocation failed\\n"); drop(c); break; }
+                memcpy(copy, c->buf, h.len);
                 memmove(c->buf, c->buf + h.len, c->have -= h.len);
                 handle(c, &h, copy + sizeof h, h.len - sizeof h); free(copy);
             }
