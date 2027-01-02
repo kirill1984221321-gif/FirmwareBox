@@ -19,6 +19,8 @@ static struct conn { int fd, pid, uid, waiting, looper, awaiting, async_node, de
 static struct node { int pid; uint64_t ptr, cookie; int strong, weak, held_s, held_w, busy, pend_s, pend_w, calls; } N[NN]; static int nn = 1;   /* node 0 = context manager */
 static struct link { struct link *next; int pid, node; uint64_t cookie; int s, w; } *H[NN], *D;
 static struct msg *Q;   /* work for any looper of a process */
+static volatile sig_atomic_t stopping;
+static void request_stop(int signal_number) { (void)signal_number; stopping = 1; }
 
 static int send_all(int fd, const void *data, size_t len) {
     const char *p = data;
@@ -384,6 +386,8 @@ int main(int argc, char **argv) {
     if (argc > 4 && !strcmp(argv[1], "--socket")) return with_socket(argv[2], argv[3], argv + 4);
     if (argc < 2) return 2;
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGTERM, request_stop);
+    signal(SIGINT, request_stop);
     struct sockaddr_un a = { .sun_family = AF_UNIX }; strncpy(a.sun_path, argv[1], sizeof a.sun_path - 1); unlink(argv[1]);
     int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (bind(ls, (void *)&a, sizeof a) || listen(ls, 64)) { perror("binderd"); return 1; }
@@ -391,7 +395,13 @@ int main(int argc, char **argv) {
     for (;;) {
         struct pollfd p[NC + 1] = { { ls, POLLIN, 0 } }; int map[NC + 1], n = 1;
         for (int i = 0; i < NC; i++) if (C[i].fd >= 0) { p[n] = (struct pollfd){ C[i].fd, POLLIN, 0 }; map[n++] = i; }
-        if (poll(p, n, -1) < 0) continue;
+        int ready = poll(p, n, -1);
+        if (ready < 0) {
+            if (errno == EINTR && stopping) break;
+            if (errno == EINTR) continue;
+            perror("binderd: poll");
+            continue;
+        }
         if (p[0].revents & POLLIN) { int fd = accept4(ls, 0, 0, SOCK_CLOEXEC); if (fd >= 0) { int slot = -1; for (int i = 0; i < NC; i++) if (C[i].fd < 0) { slot = i; break; } if (slot >= 0) { memset(&C[slot], 0, sizeof C[slot]); C[slot].fd = fd; } else close(fd); } }
         for (int k = 1; k < n; k++) {
             struct conn *c = &C[map[k]];
@@ -450,4 +460,25 @@ int main(int argc, char **argv) {
         }
         flush();
     }
+
+    /* Clean shutdown releases queued SCM_RIGHTS, client descriptors, buffers
+     * and reference/death tables before the daemon exits. */
+    for (int i = 0; i < NC; i++) {
+        if (C[i].fd >= 0) close(C[i].fd);
+        free(C[i].buf);
+        for (int j = 0; j < C[i].nfds; j++) close(C[i].fds[j]);
+        C[i].fd = -1; C[i].buf = 0; C[i].nfds = 0;
+    }
+    while (Q) {
+        struct msg *m = Q; Q = m->next;
+        for (int i = 0; i < m->nfds; i++) close(m->fds[i]);
+        free(m);
+    }
+    for (int i = 0; i < NN; i++) while (H[i]) {
+        struct link *l = H[i]; H[i] = l->next; free(l);
+    }
+    while (D) { struct link *l = D; D = l->next; free(l); }
+    close(ls);
+    unlink(argv[1]);
+    return 0;
 }
