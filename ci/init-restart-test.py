@@ -69,7 +69,7 @@ def main():
 
                 # Connect before writing: init forwards app input records to this socket.
                 guest_input = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                guest_input.settimeout(2)
+                guest_input.settimeout(7)
                 guest_input.connect(input_path)
                 time.sleep(0.03)
                 event = struct.pack("<iiHHi", 0, 0, 3, 0x35, 123)
