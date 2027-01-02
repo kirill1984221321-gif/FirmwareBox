@@ -85,7 +85,8 @@ static void rc(const char *rel) {
 static int listen_at(const char *name) {
     struct sockaddr_un a = { .sun_family = AF_UNIX }; snprintf(a.sun_path, sizeof a.sun_path, "%s/dev/socket/%s", root, name); unlink(a.sun_path);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (bind(fd, (void *)&a, sizeof a) || listen(fd, 16)) { perror(name); return -1; }
+    if (fd < 0) { perror("init: socket"); return -1; }
+    if (bind(fd, (void *)&a, sizeof a) || listen(fd, 16)) { perror(name); close(fd); return -1; }
     return fd;
 }
 static void start(const char *name) {
