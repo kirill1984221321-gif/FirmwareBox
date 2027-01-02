@@ -17,6 +17,11 @@ for f in (ours/'java/dev/fwbox').glob('*.kt'):
                         ''' + a)
     (theirs/'java/dev/fwbox'/f.name).write_text(s)
 # Keep JVM unit tests in the merged Android project so protocol tests run in CI.
+# The pinned upstream tag contains an accidental duplicate PldHintsTest.kt.kt;
+# remove it before copying our tests to avoid compiling the same class twice.
+upstream_test_typo = pathlib.Path('ae/app/src/test/java/app/aemu/core/PldHintsTest.kt.kt')
+if upstream_test_typo.exists():
+    upstream_test_typo.unlink()
 tests_src = pathlib.Path('app/src/test')
 if tests_src.exists():
     for f in tests_src.rglob('*.kt'):
