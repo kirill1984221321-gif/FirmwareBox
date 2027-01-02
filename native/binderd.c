@@ -17,8 +17,8 @@
 #define NN 8192
 struct msg { struct msg *next; int type, pid, node, oneway, len, nfds, fds[SB_MAXFDS]; struct conn *from; char b[]; };
 static struct conn { int fd, pid, uid, waiting, looper, awaiting, async_node, depth, have, nfds, fds[SB_MAXFDS]; int cap; uint32_t out_seq, max_threads; int max_threads_set, spawn_pending; char *buf; struct conn *in[32]; int in_node[32]; } C[NC];
-static struct node { int pid; uint64_t ptr, cookie; int strong, weak, held_s, held_w, busy, pend_s, pend_w, calls; } N[NN]; static int nn = 1;   /* node 0 = context manager */
-static struct link { struct link *next; int pid, node; uint64_t cookie; int s, w; } *H[NN], *D;
+static struct node { int pid; uint64_t ptr, cookie; int strong, weak, buf_s, buf_w, home_s, home_w, held_s, held_w, busy, pend_s, pend_w, calls; } N[NN]; static int nn = 1;   /* node 0 = context manager */
+static struct link { struct link *next; int pid, node; uint64_t cookie; int s, w, bs, bw; } *H[NN], *D;
 static struct msg *Q;   /* work for any looper of a process */
 static volatile sig_atomic_t stopping;
 static void request_stop(int signal_number) { (void)signal_number; stopping = 1; }
@@ -83,8 +83,8 @@ static void settle(int n) {
     if (!getenv("BINDERD_RELEASE")) return;
     if (n <= 0 || n >= NN) return;
     if (!N[n].pid || N[n].calls > 0) return;
-    if (N[n].strong <= 0 && N[n].held_s && !N[n].pend_s) { N[n].held_s = 0; tell_owner(n, SB_REF_RELEASE); }
-    if (N[n].strong <= 0 && N[n].weak <= 0 && N[n].held_w && !N[n].held_s && !N[n].pend_w) { N[n].held_w = 0; tell_owner(n, SB_REF_DECREFS); N[n].ptr = 0; }
+    if (N[n].strong <= 0 && N[n].buf_s <= 0 && N[n].held_s && !N[n].pend_s) { N[n].held_s = 0; tell_owner(n, SB_REF_RELEASE); }
+    if (N[n].strong <= 0 && N[n].weak <= 0 && N[n].buf_s <= 0 && N[n].buf_w <= 0 && N[n].held_w && !N[n].held_s && !N[n].pend_w) { N[n].held_w = 0; tell_owner(n, SB_REF_DECREFS); N[n].ptr = 0; }
 }
 static void call_done(int n) {
     if (n > 0 && n < NN && N[n].calls > 0 && !--N[n].calls) settle(n);
@@ -102,11 +102,14 @@ static void ref(int pid, uint32_t h, int strong, int delta) {
 /* SENSES distinguishes temporary handle references in a received buffer
  * from the daemon's owner-node reference count. BC_FREE_BUFFER drops only the
  * former; changing the owner count here caused premature node-release reports. */
-static void ref_buffer(int pid, uint32_t h, int strong) {
+static void ref_buffer(int pid, uint32_t h, int strong, int delta) {
     struct link *l = h ? link_of(pid, h) : 0;
-    if (!l) return;
-    if (strong) { if (l->s > 0) l->s--; }
-    else { if (l->w > 0) l->w--; }
+    if (!l || (delta < 0 && (strong ? l->bs : l->bw) <= 0)) return;
+    int *local = strong ? &l->bs : &l->bw;
+    int *total = strong ? &N[l->node].buf_s : &N[l->node].buf_w;
+    *local += delta;
+    *total += delta;
+    if (delta < 0) settle(l->node);
 }
 /* A Binder object translated back to its owning process must stay alive
  * until that process releases the transaction buffer (SB_NODE_FREE). */
@@ -232,7 +235,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
             uint32_t h = handle_for(pid, n);
             if (h == UINT32_MAX) goto dead;
             f->type = weak ? BINDER_TYPE_WEAK_HANDLE : BINDER_TYPE_HANDLE;
-            f->handle = h; f->cookie = 0; ref(pid, f->handle, !weak, 1);
+            f->handle = h; f->cookie = 0; ref_buffer(pid, f->handle, !weak, 1);
         }
     }
     if (getenv("BINDERD_TRACE")) fprintf(stderr, "%s %d>%d code=%u flags=%x len=%u offs=%u nfds=%d\n", reply ? "R" : "T", c->pid, pid, x->code, x->flags, (unsigned)x->data_size, (unsigned)x->offsets_size, nfds);
@@ -306,10 +309,14 @@ static void drop(struct conn *c) {
         struct link *l = *p;
         if (l->pid == pid) {
             N[l->node].strong -= l->s; N[l->node].weak -= l->w;
+            N[l->node].buf_s -= l->bs; N[l->node].buf_w -= l->bw;
             *p = l->next; settle(l->node); free(l);
         } else p = &l->next;
     }
     for (int n = 0; n < nn; n++) if (pid && N[n].pid == pid) {
+        /* Buffers owned by the exiting process can no longer issue NODE_FREE. */
+        N[n].buf_s -= N[n].home_s; N[n].buf_w -= N[n].home_w;
+        N[n].home_s = N[n].home_w = 0;
         N[n].pid = 0;
         for (struct link *d = D; d; d = d->next) if (d->node == n) {
             queue(SB_R_DEAD_BINDER, d->pid, &d->cookie, 8);
@@ -439,7 +446,7 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         if (r->op > SB_REF_DECREFS_BUF) { drop(c); break; }
         int strong = r->op == SB_REF_ACQUIRE || r->op == SB_REF_RELEASE || r->op == SB_REF_RELEASE_BUF;
         if (r->op == SB_REF_RELEASE_BUF || r->op == SB_REF_DECREFS_BUF)
-            ref_buffer(c->pid, r->handle, strong);
+            ref_buffer(c->pid, r->handle, strong, -1);
         else
             ref(c->pid, r->handle, strong, r->op == SB_REF_INCREFS || r->op == SB_REF_ACQUIRE ? 1 : -1);
         break; }
@@ -463,8 +470,9 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         if (d->op > 1) { drop(c); break; }
         for (int n = 1; n < nn; n++) {
             if (N[n].pid == c->pid && N[n].ptr == d->ptr && N[n].cookie == d->cookie) {
-                int *refs = d->op ? &N[n].strong : &N[n].weak;
-                if (*refs > 0) { (*refs)--; settle(n); }
+                int *refs = d->op ? &N[n].buf_s : &N[n].buf_w;
+                int *home = d->op ? &N[n].home_s : &N[n].home_w;
+                if (*refs > 0 && *home > 0) { (*refs)--; (*home)--; settle(n); }
                 else fprintf(stderr, "binderd: unmatched NODE_FREE pid=%d ptr=%llx cookie=%llx op=%u\n",
                     c->pid, (unsigned long long)d->ptr, (unsigned long long)d->cookie, d->op);
                 break;
