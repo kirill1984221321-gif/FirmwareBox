@@ -13,6 +13,9 @@ object Guest23 {
     private const val URL_ = "https://dl.google.com/android/repository/sys-img/android/armeabi-v7a-10_r05.zip"
     private const val SHA1 = "8537616a7add47cce24c60f18bc2429e3dc90ae3"
     private var running = false
+    private val lifecycleLock = Any()
+    private var generation = 0L
+    private var input: java.io.OutputStream? = null
 
     var screen by androidx.compose.runtime.mutableStateOf<android.graphics.Bitmap?>(null)
     var booted by androidx.compose.runtime.mutableStateOf(false)
@@ -20,50 +23,153 @@ object Guest23 {
 
     /** binderd, servicemanager, surfaceflinger, bootanimation; the screen is the file dev/graphics/fb0. */
     fun boot(files: File, lib: File) {
-        if (booted || running) return
-        booted = true
-        thread {
-            runCatching {
+        val token = synchronized(lifecycleLock) {
+            if (booted || running) return
+            booted = true
+            ++generation
+        }
+        thread(name = "FirmwareBox-Android23") {
+            try {
                 killLeftovers()
                 val root = File(files, "guest23")
                 if (!File(root, ".ready3").exists()) prepare(root)
+                if (!isCurrent(token)) return@thread
                 val engine = File(lib, "libqemu_senses32.so")
-                check(engine.exists()) { "This needs a 32-bit ARM phone" }
+                check(engine.isFile && engine.canExecute()) { "ARM32 SENSES engine is missing or not executable" }
+                val daemonFile = File(lib, "libbinderd32.so")
+                val initFile = File(lib, "libinit32.so")
+                check(daemonFile.isFile && initFile.isFile) { "Android 2.3 runtime components are missing" }
+
                 val logs = File(root, "dev/log").apply { mkdirs() }
                 listOf("main", "system", "events", "radio").forEach { File(logs, it).writeBytes(ByteArray(0)) }
                 val fb = File(root, "dev/graphics/fb0").apply { parentFile!!.mkdirs() }
-                java.io.RandomAccessFile(fb, "rw").use { it.setLength(0); it.setLength(768000) }
+                java.io.RandomAccessFile(fb, "rw").use { it.setLength(768000) }
                 File(root, "system/lib/egl/egl.cfg").writeText("0 0 android\n")
-                File(root, "data").mkdirs(); val tmp = File(root, "tmp").apply { mkdirs() }
+                File(root, "data").mkdirs()
+                val tmp = File(root, "tmp").apply { mkdirs() }
                 val sock = File(files, "binder.sock").path
-                procs += ProcessBuilder(File(lib, "libbinderd32.so").path, sock).redirectErrorStream(true)
-                    .redirectOutput(File(root, "binderd.log")).start()
+
+                val daemon = ProcessBuilder(daemonFile.path, sock)
+                    .redirectErrorStream(true).redirectOutput(File(root, "binderd.log")).start()
+                if (!registerProcess(token, daemon)) { daemon.destroyForcibly(); return@thread }
+                if (!daemon.isAlive) error("Binder daemon exited during startup")
+
                 Thread.sleep(300)
-                val init = ProcessBuilder(File(lib, "libinit32.so").path, root.path, engine.path, "servicemanager", "vold", "netd", "installd", "media", "zygote")
-                init.environment().apply { put("GUEST_BINDER", sock); put("TMPDIR", tmp.path); put("INIT_QUIT_ON_EOF", "1") }
-                val p = init.redirectErrorStream(true).redirectOutput(File(root, "init.log")).start()
-                procs += p; input = p.outputStream
-                Vm.add("Android 2.3 is booting; the first start takes several minutes")
-                // the guest draws into fb0 through shared memory: map the same pages and show every change
-                val mapped = java.io.RandomAccessFile(fb, "r").use {
-                    it.channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, 768000) }
-                val frames = Array(2) { android.graphics.Bitmap.createBitmap(480, 800, android.graphics.Bitmap.Config.RGB_565) }
-                var now = ByteArray(768000); var shown = ByteArray(768000); var next = 0
-                while (booted) {
-                    mapped.position(0); mapped.get(now)
-                    if (!now.contentEquals(shown)) {
-                        frames[next].copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(now))
-                        screen = frames[next]; next = 1 - next
-                        val t = shown; shown = now; now = t
-                    }
-                    Thread.sleep(33)
+                if (!isCurrent(token)) return@thread
+                val init = ProcessBuilder(initFile.path, root.path, engine.path,
+                    "servicemanager", "vold", "netd", "installd", "media", "zygote")
+                init.environment().apply {
+                    put("GUEST_BINDER", sock)
+                    put("TMPDIR", tmp.path)
+                    put("INIT_QUIT_ON_EOF", "1")
                 }
-            }.onFailure { Vm.add("Android 2.3: $it") }
-            stop()
+                val p = init.redirectErrorStream(true).redirectOutput(File(root, "init.log")).start()
+                if (!registerProcess(token, p)) { p.destroyForcibly(); return@thread }
+                synchronized(lifecycleLock) { if (generation == token) input = p.outputStream }
+                Vm.add("Android 2.3 is booting; the first start takes several minutes")
+
+                val mapped = java.io.RandomAccessFile(fb, "r").use {
+                    it.channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, 768000)
+                }
+                val frames = Array(2) {
+                    android.graphics.Bitmap.createBitmap(480, 800, android.graphics.Bitmap.Config.RGB_565)
+                }
+                val buffers = Array(2) { ByteArray(768000) }
+                val pixelBuffers = Array(2) { java.nio.ByteBuffer.wrap(buffers[it]) }
+                var current = 0
+                var shown = -1
+                while (isCurrent(token)) {
+                    if (!p.isAlive) error("Android init exited; see guest23/init.log")
+                    if (!daemon.isAlive) error("Binder daemon exited; see guest23/binderd.log")
+                    val bytes = buffers[current]
+                    mapped.position(0)
+                    mapped.get(bytes)
+                    if (shown < 0 || !bytes.contentEquals(buffers[1 - current])) {
+                        val pixelBuffer = pixelBuffers[current]
+                        pixelBuffer.position(0)
+                        pixelBuffer.limit(bytes.size)
+                        frames[current].copyPixelsFromBuffer(pixelBuffer)
+                        screen = frames[current]
+                        shown = current
+                    }
+                    current = 1 - current
+                    Thread.sleep(16)
+                }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (e: Throwable) {
+                Vm.add("Android 2.3: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                finishBoot(token)
+            }
         }
     }
 
-    private var input: java.io.OutputStream? = null
+    private fun isCurrent(token: Long): Boolean =
+        synchronized(lifecycleLock) { booted && generation == token }
+
+    private fun registerProcess(token: Long, process: Process): Boolean =
+        synchronized(lifecycleLock) {
+            if (!booted || generation != token) false
+            else { procs.add(process); true }
+        }
+
+    private fun finishBoot(token: Long) {
+        val old = synchronized(lifecycleLock) {
+            if (generation != token) return
+            booted = false
+            runCatching { input?.close() }
+            input = null
+            procs.toList().also { procs.clear() }
+        }
+        old.forEach { runCatching { it.destroy() } }
+        screen = null
+        thread(name = "FirmwareBox-Android23-cleanup") {
+            Thread.sleep(500)
+            if (synchronized(lifecycleLock) { generation == token && !booted }) killLeftovers()
+        }
+    }
+
+    private fun killLeftoversLater() {
+        val token = synchronized(lifecycleLock) { generation }
+        thread {
+            Thread.sleep(500)
+            if (synchronized(lifecycleLock) { generation == token && !booted }) killLeftovers()
+        }
+    }
+
+    /** Android gives each app its own process group, so guests of an earlier run can survive Stop. */
+    private fun killLeftovers() {
+        File("/proc").list().orEmpty().mapNotNull { it.toIntOrNull() }.forEach { pid ->
+            val exe = runCatching { android.system.Os.readlink("/proc/$pid/exe") }.getOrDefault("")
+            if (listOf("libqemu_senses32", "libinit32", "libbinderd32").any { it in exe })
+                runCatching { android.os.Process.killProcess(pid) }
+        }
+    }
+
+    fun stop() {
+        val tokenAndProcesses = synchronized(lifecycleLock) {
+            generation++
+            booted = false
+            runCatching { input?.close() }
+            input = null
+            val old = procs.toList()
+            procs.clear()
+            generation to old
+        }
+        screen = null
+        thread(name = "FirmwareBox-Android23-stop") {
+            tokenAndProcesses.second.forEach { p ->
+                runCatching { p.destroy() }
+                if (runCatching { p.waitFor(300, TimeUnit.MILLISECONDS) }.getOrDefault(false).not())
+                    runCatching { p.destroyForcibly() }
+            }
+            Thread.sleep(300)
+            if (synchronized(lifecycleLock) { generation == tokenAndProcesses.first && !booted })
+                killLeftovers()
+        }
+    }
+
     private val sender = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     /** One finger as struct input_event records of a 32-bit guest (16 bytes each). */
@@ -74,20 +180,11 @@ object Guest23 {
         ev(3, 0x30, if (down) 8 else 0); ev(3, 0x35, x.coerceIn(0, 479)); ev(3, 0x36, y.coerceIn(0, 799))
         ev(0, 2, 0); ev(0, 0, 0)
         val bytes = b.array().copyOf(b.position())
-        sender.execute { runCatching { input?.apply { write(bytes); flush() } } }
-    }
-
-    private fun killLeftoversLater() { thread { Thread.sleep(500); if (!booted) killLeftovers() } }
-
-    /** Android gives each app its own process group, so guests of an earlier run can survive Stop. */
-    private fun killLeftovers() {
-        File("/proc").list().orEmpty().mapNotNull { it.toIntOrNull() }.forEach { pid ->
-            val exe = runCatching { android.system.Os.readlink("/proc/$pid/exe") }.getOrDefault("")
-            if (listOf("libqemu_senses32", "libinit32", "libbinderd32").any { it in exe }) android.os.Process.killProcess(pid)
+        sender.execute {
+            val stream = synchronized(lifecycleLock) { input }
+            runCatching { stream?.apply { write(bytes); flush() } }
         }
     }
-
-    fun stop() { killLeftoversLater(); booted = false; runCatching { input?.close() }; input = null; Thread.sleep(200); synchronized(procs) { procs.forEach { it.destroy() }; procs.clear() } }
 
     private fun tail(f: File, max: Int): List<String> = java.io.RandomAccessFile(f, "r").use {
         val from = maxOf(0L, it.length() - max); it.seek(from)
