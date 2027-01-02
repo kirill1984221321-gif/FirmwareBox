@@ -370,9 +370,10 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
     case SB_LOOPER: {
         uint32_t state; memcpy(&state, b, sizeof state);
         if (state > 2) { drop(c); break; }
+        int was_looper = c->looper;
         c->looper = state != 2;
         if (state == 2) c->spawn_pending = 0;
-        else {
+        else if (!was_looper) {
             if (c->spawn_pending) c->spawn_pending = 0;
             else for (int i = 0; i < NC; i++) {
                 if (&C[i] != c && C[i].fd >= 0 && C[i].pid == c->pid && C[i].spawn_pending) {
