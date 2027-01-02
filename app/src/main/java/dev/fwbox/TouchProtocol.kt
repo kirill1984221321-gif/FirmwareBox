@@ -16,7 +16,8 @@ internal object TouchProtocol {
         val top = (viewHeight - guestHeight * scale) / 2f
         return Point(
             ((x - left) / scale).toInt().coerceIn(0, guestWidth - 1),
-            ((y - top) / scale).toInt().coerceIn(0, guestHeight - 1)
+            ((y - top) / scale).toInt().coerceIn(0, guestHeight - 1),
+            pointerId.coerceIn(0, 31)
         )
     }
 
