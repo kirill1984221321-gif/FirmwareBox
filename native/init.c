@@ -174,10 +174,12 @@ int main(int argc, char **argv) {
     props("default.prop"); rc("init.rc"); rc("init.goldfish.rc"); props("system/build.prop");
     snprintf(path, sizeof path, "%s/dev/creds", root); mkdir(path, 0700); setenv("GUEST_CREDS", path, 1);
     int ps = listen_at("property_service");
+    if (ps < 0) { perror("init: property socket"); return 1; }
     fprintf(stderr, "init: %u properties, %d services\n", A->count, ns);
     /* touch events: the app writes input_event records to stdin, the guest's event0 reads them from this socket */
     snprintf(path, sizeof path, "%s/dev/socket/input", root); setenv("GUEST_INPUT", path, 1);
     int in = listen_at("input"), touch = -1, quit_on_eof = getenv("INIT_QUIT_ON_EOF") != 0;
+    if (in < 0) { perror("init: input socket"); close(ps); return 1; }
     signal(SIGPIPE, SIG_IGN); setpgid(0, 0);
     for (int i = 3; i < argc; i++) { start(argv[i]); sleep(i == 3 ? 3 : 1); }
     for (;;) {
