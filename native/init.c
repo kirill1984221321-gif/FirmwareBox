@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -41,6 +42,16 @@ static int aid(const char *n) {
     return atoi(n);
 }
 static FILE *guest_file(const char *rel) { char p[1024]; snprintf(p, sizeof p, "%s/%s", root, rel); return fopen(p, "r"); }
+static int write_all(int fd, const void *data, size_t len) {
+    const char *p = data;
+    while (len) {
+        ssize_t n = write(fd, p, len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        p += n; len -= (size_t)n;
+    }
+    return 0;
+}
 static void props(const char *rel) {
     FILE *f = guest_file(rel); char l[512];
     while (f && fgets(l, sizeof l, f)) { l[strcspn(l, "\r\n")] = 0; char *e = strchr(l, '='); if (l[0] != '#' && e) { *e = 0; setprop(l, e + 1); } }
@@ -60,7 +71,11 @@ static void rc(const char *rel) {
         else if (s && !strcmp(w[0], "group") && n > 1) { s->gid = aid(w[1]);
             for (int i = 2; i < n; i++) sprintf(s->groups + strlen(s->groups), "%s%d", i > 2 ? "," : "", aid(w[i])); }
         else if (s && !strcmp(w[0], "socket") && n > 1 && s->nsock < 4) s->sock[s->nsock++] = strdup(w[1]);
-        else if (s && !strcmp(w[0], "setenv") && n > 2 && s->nenv < 8) asprintf(&s->env[s->nenv++], "%s=%s", w[1], w[2]);
+        else if (s && !strcmp(w[0], "setenv") && n > 2 && s->nenv < 8) {
+            char *entry = NULL;
+            if (asprintf(&entry, "%s=%s", w[1], w[2]) >= 0) s->env[s->nenv++] = entry;
+            else fprintf(stderr, "init: out of memory parsing setenv for %s\\n", s->name);
+        }
         else if (action && !strcmp(w[0], "setprop") && n > 2 && w[2][0] != '$') setprop(w[1], w[2]);
         else if (action && !strcmp(w[0], "mkdir") && n > 1 && w[1][0] == '/') { char d[1024]; snprintf(d, sizeof d, "%s%s", root, w[1]); mkdir(d, 0771); }
         else if (action && !strcmp(w[0], "export") && n > 2) setenv(w[1], w[2], 1);
@@ -76,23 +91,38 @@ static int listen_at(const char *name) {
 static void start(const char *name) {
     struct svc *s = 0;
     for (int i = 0; i < ns; i++) if (!strcmp(S[i].name, name)) s = &S[i];
-    if (!s) { if (ns == 64) return; s = &S[ns++]; snprintf(s->name, sizeof s->name, "%s", name); asprintf(&s->argv[s->argc++], "/system/bin/%s", name); }
+    if (!s) {
+        if (ns == 64) return;
+        s = &S[ns++]; snprintf(s->name, sizeof s->name, "%s", name);
+        if (asprintf(&s->argv[s->argc++], "/system/bin/%s", name) < 0) { s->argc = 0; return; }
+    }
     if (s->started) return;
+    pid_t child = fork();
+    if (child < 0) { perror("init: fork"); return; }
     s->started = 1;
-    fprintf(stderr, "init: start %s uid=%d gid=%d sockets=%d\n", name, s->uid, s->gid, s->nsock);
-    if ((s->pid = fork())) return;
+    s->pid = child;
+    fprintf(stderr, "init: start %s uid=%d gid=%d sockets=%d\\n", name, s->uid, s->gid, s->nsock);
+    if (child > 0) return;
+    s->pid = 0;
     const char *traced = getenv("INIT_STRACE");   /* diagnostics: guest syscall trace of one service and its children */
     if (traced && !strcmp(traced, name)) setenv("QEMU_STRACE", "1", 1);
     char v[1200], k[96], *av[32]; int n = 0;
-    for (int i = 0; i < s->nsock; i++) { int fd = listen_at(s->sock[i]); snprintf(k, sizeof k, "ANDROID_SOCKET_%s", s->sock[i]); sprintf(v, "%d", fd); setenv(k, v, 1); }
+    for (int i = 0; i < s->nsock; i++) {
+        int fd = listen_at(s->sock[i]);
+        if (fd < 0) _exit(126);
+        snprintf(k, sizeof k, "ANDROID_SOCKET_%s", s->sock[i]); snprintf(v, sizeof v, "%d", fd); setenv(k, v, 1);
+    }
     for (int i = 0; i < s->nenv; i++) putenv(s->env[i]);
     sprintf(v, "%d", s->uid); setenv("GUEST_UID", v, 1); sprintf(v, "%d", s->gid); setenv("GUEST_GID", v, 1);
     setenv("GUEST_GROUPS", s->groups, 1); setenv("GUEST_FWINIT", "1", 1);
     sprintf(v, "%d,%d", area_fd, 32768); setenv("ANDROID_PROPERTY_WORKSPACE", v, 1);
     snprintf(v, sizeof v, "%s/%s.log", root, name);
-    int log = open(v, O_WRONLY | O_CREAT | O_TRUNC, 0600); dup2(log, 1); dup2(log, 2);
+    int log = open(v, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (log >= 0) { dup2(log, 1); dup2(log, 2); if (log > 2) close(log); }
+    snprintf(v, sizeof v, "%s/binder-%s.log", root, name);
+    setenv("GUEST_BINDER_LOG", v, 1);
     av[n++] = (char *)engine; av[n++] = "-L"; av[n++] = (char *)root;
-    asprintf(&av[n++], "%s%s", root, s->argv[0]);
+    if (asprintf(&av[n++], "%s%s", root, s->argv[0]) < 0) _exit(126);
     for (int i = 1; i < s->argc; i++) av[n++] = s->argv[i];
     av[n] = 0; execv(engine, av); perror("exec"); _exit(127);
 }
@@ -137,6 +167,7 @@ int main(int argc, char **argv) {
     area_fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
     if (area_fd < 0 || ftruncate(area_fd, 32768)) return 1;
     A = mmap(0, 32768, PROT_READ | PROT_WRITE, MAP_SHARED, area_fd, 0);
+    if (A == MAP_FAILED) { perror("init: mmap property area"); close(area_fd); return 1; }
     A->magic = 0x504f5250; A->version = 0x45434f76;
     setenv("PATH", "/system/bin", 1); setenv("LD_LIBRARY_PATH", "/system/lib", 1);
     setprop("ro.kernel.android.checkjni", "0");
@@ -163,7 +194,7 @@ int main(int argc, char **argv) {
         if (p[2].revents) {
             char ev[512]; ssize_t n = read(0, ev, sizeof ev);
             if (n <= 0) { kill(0, SIGKILL); return 0; }   /* the app closed us: take every service with us */
-            if (touch >= 0 && write(touch, ev, n) != n) { close(touch); touch = -1; }
+            if (touch >= 0 && write_all(touch, ev, (size_t)n) < 0) { close(touch); touch = -1; }
         }
         if (!p[0].revents) continue;
         int c = accept(ps, 0, 0); if (c < 0) continue;
