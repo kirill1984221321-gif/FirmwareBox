@@ -336,7 +336,7 @@ def main():
             assert proc.poll() is None, "binderd exited during stress test"
             print(f"BINDER_STRESS_OK fd_baseline={baseline} fd_after={after} fd_transfers=41 client_cycles=120")
         finally:
-            for client in (a, b):
+            for client in (a, b, b_looper):
                 if client:
                     try:
                         client.close()
