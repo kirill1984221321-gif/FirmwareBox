@@ -17,7 +17,9 @@ object Guest23 {
     private var generation = 0L
     private var input: java.io.OutputStream? = null
 
-    var screen by androidx.compose.runtime.mutableStateOf<android.graphics.Bitmap?>(null)
+    private val frameLock = Any()
+    @Volatile var screen: android.graphics.Bitmap? = null
+        private set
     var booted by androidx.compose.runtime.mutableStateOf(false)
     private val procs = mutableListOf<Process>()
 
@@ -88,8 +90,10 @@ object Guest23 {
                         val pixelBuffer = pixelBuffers[current]
                         pixelBuffer.position(0)
                         pixelBuffer.limit(bytes.size)
-                        frames[current].copyPixelsFromBuffer(pixelBuffer)
-                        screen = frames[current]
+                        synchronized(frameLock) {
+                            frames[current].copyPixelsFromBuffer(pixelBuffer)
+                            screen = frames[current]
+                        }
                         shown = current
                     }
                     current = 1 - current
@@ -123,7 +127,7 @@ object Guest23 {
             procs.toList().also { procs.clear() }
         }
         old.forEach { runCatching { it.destroy() } }
-        screen = null
+        synchronized(frameLock) { screen = null }
         thread(name = "FirmwareBox-Android23-cleanup") {
             Thread.sleep(500)
             if (synchronized(lifecycleLock) { generation == token && !booted }) killLeftovers()
@@ -157,7 +161,7 @@ object Guest23 {
             procs.clear()
             generation to old
         }
-        screen = null
+        synchronized(frameLock) { screen = null }
         thread(name = "FirmwareBox-Android23-stop") {
             tokenAndProcesses.second.forEach { p ->
                 runCatching { p.destroy() }
@@ -172,24 +176,22 @@ object Guest23 {
 
     private val sender = java.util.concurrent.Executors.newSingleThreadExecutor()
 
-    /** One-finger protocol-A multitouch. Android 2.3 consumes MT axes, not BTN_TOUCH/ABS_X. */
-    fun touch(x: Int, y: Int, down: Boolean) {
-        val b = java.nio.ByteBuffer.allocate(if (down) 5 * 16 else 16)
-            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        fun ev(type: Int, code: Int, value: Int) {
-            b.putInt(0).putInt(0).putShort(type.toShort()).putShort(code.toShort()).putInt(value)
-        }
-        if (down) {
-            ev(3, 0x30, 8) // ABS_MT_TOUCH_MAJOR
-            ev(3, 0x35, x.coerceIn(0, 479)) // ABS_MT_POSITION_X
-            ev(3, 0x36, y.coerceIn(0, 799)) // ABS_MT_POSITION_Y
-            ev(0, 2, 0) // SYN_MT_REPORT: end this contact
-        }
-        ev(0, 0, 0) // SYN_REPORT; an empty frame releases the contact
-        val bytes = b.array().copyOf(b.position())
+    /** Send a complete protocol-A contact frame; an empty frame releases every finger. */
+    fun touch(points: List<TouchProtocol.Point>, width: Int, height: Int) {
+        val bytes = TouchProtocol.encode(points, width, height)
         sender.execute {
             val stream = synchronized(lifecycleLock) { input }
             runCatching { stream?.apply { write(bytes); flush() } }
+        }
+    }
+
+    internal fun drawFrame(
+        canvas: android.graphics.Canvas,
+        destination: android.graphics.Rect,
+        paint: android.graphics.Paint
+    ) {
+        synchronized(frameLock) {
+            screen?.let { canvas.drawBitmap(it, null, destination, paint) }
         }
     }
 
