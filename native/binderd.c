@@ -83,6 +83,7 @@ static void settle(int n) {
     if (!getenv("BINDERD_RELEASE")) return;
     if (n <= 0 || n >= NN) return;
     if (!N[n].pid || N[n].calls > 0) return;
+    if (getenv("BINDERD_TRACE")) fprintf(stderr, "settle node=%d owner=%d strong=%d weak=%d buf_s=%d buf_w=%d held_s=%d held_w=%d pend_s=%d pend_w=%d\\n", n, N[n].pid, N[n].strong, N[n].weak, N[n].buf_s, N[n].buf_w, N[n].held_s, N[n].held_w, N[n].pend_s, N[n].pend_w);
     if (N[n].strong <= 0 && N[n].buf_s <= 0 && N[n].held_s && !N[n].pend_s) { N[n].held_s = 0; tell_owner(n, SB_REF_RELEASE); }
     if (N[n].strong <= 0 && N[n].weak <= 0 && N[n].buf_s <= 0 && N[n].buf_w <= 0 && N[n].held_w && !N[n].held_s && !N[n].pend_w) { N[n].held_w = 0; tell_owner(n, SB_REF_DECREFS); N[n].ptr = 0; }
 }
