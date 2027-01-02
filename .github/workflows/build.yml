@@ -32,7 +32,7 @@ jobs:
           docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh ci/engine32.sh 2>&1 | tee e.log || {
             msg=$(tail -30 e.log | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
       - uses: actions/upload-artifact@v4
-        with: { name: engine32, path: out32 }
+        with: { name: engine32, path: out32/jniLibs }
   ae32:
     runs-on: ubuntu-latest
     steps:
@@ -48,7 +48,7 @@ jobs:
           docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh ci/senses32.sh 2>&1 | tee s.log
           test -f out-ae32/jniLibs/armeabi-v7a/libqemu_senses32.so || { msg=$(grep -iE -A3 'error' s.log | tail -20 | tr -d '\r' | cut -c1-200 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
       - uses: actions/upload-artifact@v4
-        with: { name: ae32, path: out-ae32 }
+        with: { name: ae32, path: out-ae32/jniLibs }
   senses:
     runs-on: ubuntu-24.04-arm
     steps:
@@ -63,7 +63,7 @@ jobs:
             msg=$(tail -35 senses.log | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
           test -x out-senses/jniLibs/arm64-v8a/libqemu_senses.so
       - uses: actions/upload-artifact@v4
-        with: { name: senses, path: out-senses }
+        with: { name: senses, path: out-senses/jniLibs }
   build:
     needs: [engine, engine32, ae32, senses]
     runs-on: ubuntu-latest
