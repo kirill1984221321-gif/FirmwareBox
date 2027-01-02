@@ -80,12 +80,13 @@ static void tell_owner(int n, int op) {
 static void settle(int n) {
     /* TEMPORARY: releasing is off while system_server memory corruption is investigated (objects leak) */
     if (!getenv("BINDERD_RELEASE")) return;
-    if (n <= 0 || !N[n].pid || N[n].calls > 0) return;
+    if (n <= 0 || n >= NN) return;
+    if (!N[n].pid || N[n].calls > 0) return;
     if (N[n].strong <= 0 && N[n].held_s && !N[n].pend_s) { N[n].held_s = 0; tell_owner(n, SB_REF_RELEASE); }
     if (N[n].strong <= 0 && N[n].weak <= 0 && N[n].held_w && !N[n].held_s && !N[n].pend_w) { N[n].held_w = 0; tell_owner(n, SB_REF_DECREFS); N[n].ptr = 0; }
 }
 static void call_done(int n) {
-    if (n > 0 && N[n].calls > 0 && !--N[n].calls) settle(n);
+    if (n > 0 && n < NN && N[n].calls > 0 && !--N[n].calls) settle(n);
 }
 static struct link *link_of(int pid, uint32_t h) {
     for (struct link *l = H[pid % NN]; l; l = l->next) if (l->pid == pid && l->cookie == h) return l;
@@ -376,11 +377,12 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
 static int with_socket(const char *name, const char *path, char **cmd) {
     struct sockaddr_un a = { .sun_family = AF_UNIX }; strncpy(a.sun_path, path, sizeof a.sun_path - 1); unlink(path);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (bind(fd, (void *)&a, sizeof a)) { perror("socket"); return 1; }
+    if (fd < 0) { perror("socket"); return 1; }
+    if (bind(fd, (void *)&a, sizeof a)) { perror("bind socket"); close(fd); return 1; }
     char var[96], value[16];
     snprintf(var, sizeof var, "ANDROID_SOCKET_%s", name); snprintf(value, sizeof value, "%d", fd); setenv(var, value, 1);
     execv(cmd[0], cmd);
-    perror("exec"); return 1;
+    perror("exec"); close(fd); return 1;
 }
 int main(int argc, char **argv) {
     if (argc > 4 && !strcmp(argv[1], "--socket")) return with_socket(argv[2], argv[3], argv + 4);
@@ -390,7 +392,8 @@ int main(int argc, char **argv) {
     signal(SIGINT, request_stop);
     struct sockaddr_un a = { .sun_family = AF_UNIX }; strncpy(a.sun_path, argv[1], sizeof a.sun_path - 1); unlink(argv[1]);
     int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (bind(ls, (void *)&a, sizeof a) || listen(ls, 64)) { perror("binderd"); return 1; }
+    if (ls < 0) { perror("binderd socket"); return 1; }
+    if (bind(ls, (void *)&a, sizeof a) || listen(ls, 64)) { perror("binderd"); close(ls); return 1; }
     for (int i = 0; i < NC; i++) C[i].fd = -1;
     for (;;) {
         struct pollfd p[NC + 1] = { { ls, POLLIN, 0 } }; int map[NC + 1], n = 1;
