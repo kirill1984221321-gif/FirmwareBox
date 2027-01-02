@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -259,8 +260,17 @@ static void drop(struct conn *c) {
     if (c->async_node) { N[c->async_node - 1].busy = 0; call_done(c->async_node - 1); }
     for (int i = 0; i < c->depth; i++) call_done(c->in_node[i]);
     for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == pid) return;
-    for (struct link *l = H[pid % NN]; l; l = l->next) if (l->pid == pid) {
-        N[l->node].strong -= l->s; N[l->node].weak -= l->w; l->s = l->w = 0; l->pid = -1; settle(l->node);
+    /* A process owns its death watches and handles until its last Binder thread exits. */
+    for (struct link **p = &D; *p;) {
+        if ((*p)->pid == pid) { struct link *old = *p; *p = old->next; free(old); }
+        else p = &(*p)->next;
+    }
+    for (struct link **p = &H[pid % NN]; *p;) {
+        struct link *l = *p;
+        if (l->pid == pid) {
+            N[l->node].strong -= l->s; N[l->node].weak -= l->w;
+            *p = l->next; settle(l->node); free(l);
+        } else p = &l->next;
     }
     for (int n = 0; n < nn; n++) if (pid && N[n].pid == pid) {
         N[n].pid = 0;
@@ -307,8 +317,9 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
     }
     switch (h->type) {
     case SB_HELLO:
-        if (!((struct sb_hello *)b)->pid) { drop(c); break; }
-        c->pid = ((struct sb_hello *)b)->pid;
+        uint32_t guest_pid = ((struct sb_hello *)b)->pid;
+        if (!guest_pid || guest_pid > INT_MAX) { drop(c); break; }
+        c->pid = (int)guest_pid;
         c->uid = service_uid(c->pid, ((struct sb_hello *)b)->uid);
         put(c, SB_R_OK, 0, 0, 0, 0); break;
     case SB_SET_CTX_MGR: N[0] = (struct node){ .pid = c->pid }; put(c, SB_R_OK, 0, 0, 0, 0); fprintf(stderr, "binderd: context manager pid %d\n", c->pid); break;
