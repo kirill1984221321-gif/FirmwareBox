@@ -26,7 +26,7 @@ struct area { volatile uint32_t count, serial; uint32_t magic, version, reserved
 struct action { char trigger[256]; char *argv[32][24]; int argc[32], ncmd, queued; };
 static struct action Actions[128]; static int nactions;
 static struct area *A; static int area_fd; static const char *root, *engine;
-static struct svc { char name[32], class[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started, pid, oneshot, disabled, stopping, critical; time_t restart_at; char groups[128]; } S[64]; static int ns;
+static struct svc { char name[32], class[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started, pid, oneshot, disabled, stopping, critical, restart_delay; time_t restart_at; char groups[128]; } S[64]; static int ns;
 static char imported[32][256]; static int nimported, rc_depth;
 static char fired_events[32][64]; static int nfired_events;
 static void queue_property(const char *key, const char *value);
@@ -155,7 +155,9 @@ static void rc(const char *rel) {
             else if (!strcmp(w[0], "oneshot")) svc->oneshot = 1;
             else if (!strcmp(w[0], "disabled")) svc->disabled = 1;
             else if (!strcmp(w[0], "critical")) svc->critical = 1;
-            else if (!strcmp(w[0], "seclabel") || !strcmp(w[0], "capabilities") ||
+            else if (!strcmp(w[0], "restart_period") && n > 1) {
+                int delay = atoi(w[1]); if (delay > 0 && delay <= 3600) svc->restart_delay = delay;
+            } else if (!strcmp(w[0], "seclabel") || !strcmp(w[0], "capabilities") ||
                      !strcmp(w[0], "priority") || !strcmp(w[0], "ioprio") ||
                      !strcmp(w[0], "oom_score_adjust")) {
                 fprintf(stderr, "init: service option %s parsed but host credential enforcement is virtualized\\n", w[0]);
@@ -290,6 +292,7 @@ static void run_actions(void) {
             else if (!strcmp(v[0], "class_start") && n >= 2) class_start(v[1]);
             else if (!strcmp(v[0], "class_stop") && n >= 2) class_stop(v[1]);
             else if (!strcmp(v[0], "class_reset") && n >= 2) class_reset(v[1]);
+            else if (!strcmp(v[0], "class_restart") && n >= 2) { class_stop(v[1]); class_start(v[1]); }
             else if (!strcmp(v[0], "trigger") && n >= 2) queue_event(v[1]);
             else if (!strcmp(v[0], "export") && n >= 3) setenv(v[1], v[2], 1);
             else if (!strcmp(v[0], "mkdir") && n >= 2 && !guest_path(v[1], path, sizeof path)) {
@@ -417,7 +420,10 @@ int main(int argc, char **argv) {
                 svc->pid = 0; svc->started = 0;
                 snprintf(key, sizeof key, "init.svc.%s", svc->name);
                 if (svc->stopping) { svc->stopping = 0; setprop(key, "stopped"); }
-                else if (!svc->oneshot && !svc->disabled) { svc->restart_at = time(NULL) + 5; setprop(key, "restarting"); }
+                else if (!svc->oneshot && !svc->disabled) {
+                    svc->restart_at = time(NULL) + (svc->restart_delay > 0 ? svc->restart_delay : 5);
+                    setprop(key, "restarting");
+                }
                 else setprop(key, "stopped");
             }
         for (int i = 0; i < ns; i++) if (S[i].restart_at && time(NULL) >= S[i].restart_at) start(S[i].name);
