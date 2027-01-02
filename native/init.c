@@ -229,6 +229,9 @@ int main(int argc, char **argv) {
     setenv("PATH", "/system/bin", 1); setenv("LD_LIBRARY_PATH", "/system/lib", 1);
     setprop("ro.kernel.android.checkjni", "0");
     props("default.prop"); rc("init.rc"); rc("init.goldfish.rc"); props("system/build.prop");
+    /* Evaluate property triggers against the complete initial property set. */
+    { struct info *initial = (void *)((char *)A + 1024);
+      for (uint32_t i = 0; i < A->count; i++) queue_property(initial[i].name, initial[i].value); }
     queue_event("early-init"); queue_event("init"); queue_event("late-init"); queue_event("boot"); run_actions();
     snprintf(path, sizeof path, "%s/dev/creds", root); mkdir(path, 0700); setenv("GUEST_CREDS", path, 1);
     int ps = listen_at("property_service");
