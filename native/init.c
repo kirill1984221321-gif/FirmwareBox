@@ -25,7 +25,8 @@ struct area { volatile uint32_t count, serial; uint32_t magic, version, reserved
 struct action { char trigger[128]; char *argv[32][24]; int argc[32], ncmd, queued; };
 static struct action Actions[128]; static int nactions;
 static struct area *A; static int area_fd; static const char *root, *engine;
-static struct svc { char name[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started, pid, oneshot, disabled, stopping; time_t restart_at; char groups[128]; } S[64]; static int ns;
+static struct svc { char name[32], class[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started, pid, oneshot, disabled, stopping, critical; time_t restart_at; char groups[128]; } S[64]; static int ns;
+static char imported[32][256]; static int nimported, rc_depth;
 static void queue_property(const char *key, const char *value);
 static void queue_event(const char *name);
 static void run_actions(void);
@@ -65,18 +66,24 @@ static void props(const char *rel) {
     if (f) fclose(f);
 }
 static void rc(const char *rel) {
+    if (rc_depth >= 8 || nimported >= 32) { fprintf(stderr, "init: import depth/limit exceeded: %s\\n", rel); return; }
+    for (int i = 0; i < nimported; i++) if (!strcmp(imported[i], rel)) return;
+    snprintf(imported[nimported++], sizeof imported[0], "%s", rel);
+    rc_depth++;
     FILE *f = guest_file(rel); char l[1024]; struct svc *s = 0; struct action *a = 0;
+    if (!f) { rc_depth--; return; }
     while (f && fgets(l, sizeof l, f)) {
         char *w[24]; int n = 0; char *save = NULL;
         for (char *t = strtok_r(l, " \t\r\n", &save); t && n < 23; t = strtok_r(NULL, " \t\r\n", &save)) w[n++] = t;
         if (!n || w[0][0] == '#') continue;
+        if (!strcmp(w[0], "import") && n > 1) { rc(w[1][0] == '/' ? w[1] + 1 : w[1]); s = 0; a = 0; continue; }
         if (!strcmp(w[0], "on") && n > 1) {
             s = 0;
             if (nactions < 128) { a = &Actions[nactions++]; memset(a, 0, sizeof *a); snprintf(a->trigger, sizeof a->trigger, "%s", w[1]); }
             else a = 0;
         } else if (!strcmp(w[0], "service") && n > 2 && ns < 64) {
             s = &S[ns++]; a = 0; memset(s, 0, sizeof *s); s->uid = s->gid = 0;
-            snprintf(s->name, sizeof s->name, "%s", w[1]);
+            snprintf(s->name, sizeof s->name, "%s", w[1]); snprintf(s->class, sizeof s->class, "default");
             for (int i = 2; i < n && s->argc < 23; i++) s->argv[s->argc++] = strdup(w[i]);
         } else if (s && !strcmp(w[0], "user") && n > 1) s->uid = aid(w[1]);
         else if (s && !strcmp(w[0], "group") && n > 1) { s->gid = aid(w[1]);
@@ -96,6 +103,7 @@ static void rc(const char *rel) {
         }
     }
     if (f) fclose(f);
+    rc_depth--;
 }
 static int listen_at(const char *name) {
     struct sockaddr_un a = { .sun_family = AF_UNIX }; snprintf(a.sun_path, sizeof a.sun_path, "%s/dev/socket/%s", root, name); unlink(a.sun_path);
