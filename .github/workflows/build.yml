@@ -49,8 +49,23 @@ jobs:
           test -f out-ae32/jniLibs/armeabi-v7a/libqemu_senses32.so || { msg=$(grep -iE -A3 'error' s.log | tail -20 | tr -d '\r' | cut -c1-200 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: ae32, path: out-ae32 }
+  senses:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: c
+        with: { path: out-senses, key: "senses-arm64-${{ hashFiles('ci/senses.sh') }}" }
+      - if: steps.c.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh ci/senses.sh 2>&1 | tee senses.log || {
+            msg=$(tail -35 senses.log | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
+          test -x out-senses/jniLibs/arm64-v8a/libqemu_senses.so
+      - uses: actions/upload-artifact@v4
+        with: { name: senses, path: out-senses }
   build:
-    needs: [engine, engine32, ae32]
+    needs: [engine, engine32, ae32, senses]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,12 +75,21 @@ jobs:
         with: { name: engine32, path: app/src/main }
       - uses: actions/download-artifact@v4
         with: { name: ae32, path: app/src/main }
+      - uses: actions/download-artifact@v4
+        with: { name: senses, path: app/src/main }
       - run: |
           git clone -q --depth 1 https://github.com/Istratii-tech/SENSES.git /tmp/senses
           git -C /tmp/senses fetch -q --depth 1 origin 0ec68b7a6733e01174f9a768a0c2410a0871fd67
           git -C /tmp/senses checkout -q FETCH_HEAD
-          $(ls -d $ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin)/clang --target=armv7a-linux-androideabi26 -O2 -Wall -I /tmp/senses/qemu/src native/binderd.c -o app/src/main/jniLibs/armeabi-v7a/libbinderd32.so
-          $(ls -d $ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin)/clang --target=armv7a-linux-androideabi26 -O2 -Wall native/init.c -o app/src/main/jniLibs/armeabi-v7a/libinit32.so
+          NDK_BIN=$(ls -d $ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin)
+          $NDK_BIN/clang --target=armv7a-linux-androideabi26 -O2 -Wall -I /tmp/senses/qemu/src native/binderd.c -o app/src/main/jniLibs/armeabi-v7a/libbinderd32.so
+          $NDK_BIN/clang --target=armv7a-linux-androideabi26 -O2 -Wall native/init.c -o app/src/main/jniLibs/armeabi-v7a/libinit32.so
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          $NDK_BIN/clang --target=aarch64-linux-android26 -O2 -Wall -fPIE -pie -I /tmp/senses/qemu/src native/binderd.c -o app/src/main/jniLibs/arm64-v8a/libbinderd.so
+          $NDK_BIN/clang --target=aarch64-linux-android26 -O2 -Wall -fPIE -pie native/init.c -o app/src/main/jniLibs/arm64-v8a/libinit.so
+          test -x app/src/main/jniLibs/armeabi-v7a/libqemu_senses32.so
+          test -x app/src/main/jniLibs/arm64-v8a/libqemu_senses.so
+          file app/src/main/jniLibs/armeabi-v7a/libqemu_senses32.so app/src/main/jniLibs/arm64-v8a/libqemu_senses.so
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
       - uses: actions/cache@v4
@@ -81,6 +105,7 @@ jobs:
           sh gradlew --no-daemon assembleDebug 2>&1 | tee ../build.log || {
             msg=$(grep -E -A6 'What went wrong|error:' ../build.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::error::$msg"; exit 1; }
+          unzip -l app/build/outputs/apk/debug/*.apk | grep -E 'lib/(armeabi-v7a|arm64-v8a)/lib(qemu_senses|binderd|init)'
       - name: Run upstream AEmulator tests (informational)
         continue-on-error: true
         run: |
