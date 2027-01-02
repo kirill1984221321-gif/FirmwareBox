@@ -75,7 +75,7 @@ jobs:
           set -o pipefail
           python3 ci/merge.py
           cd ae
-          sh gradlew --no-daemon assembleDebug 2>&1 | tee ../build.log || {
+          sh gradlew --no-daemon testDebugUnitTest assembleDebug 2>&1 | tee ../build.log || {
             msg=$(grep -E -A6 '^e:|What went wrong|error:' ../build.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::error::$msg"; exit 1; }
       - uses: actions/upload-artifact@v4
