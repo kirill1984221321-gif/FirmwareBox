@@ -29,7 +29,8 @@ internal object TouchProtocol {
             bytes.putInt(0).putInt(0).putShort(type.toShort()).putShort(code.toShort()).putInt(value)
         }
         points.forEach { point ->
-            event(3, 0x39, point.id.coerceIn(0, 31)) // ABS_MT_TRACKING_ID (Android 2.3 protocol A)\n            event(3, 0x30, 8) // ABS_MT_TOUCH_MAJOR
+            event(3, 0x39, point.id.coerceIn(0, 31)) // ABS_MT_TRACKING_ID (Android 2.3 protocol A)
+            event(3, 0x30, 8) // ABS_MT_TOUCH_MAJOR
             event(3, 0x35, point.x.coerceIn(0, width - 1))
             event(3, 0x36, point.y.coerceIn(0, height - 1))
             event(0, 2, 0) // SYN_MT_REPORT
