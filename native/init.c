@@ -14,6 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -256,13 +257,32 @@ static void queue_property(const char *key, const char *value) {
     (void)key; (void)value;
     for (int i = 0; i < nactions; i++) if (trigger_matches(Actions[i].trigger)) Actions[i].queued = 1;
 }
+static int guest_path(const char *in, char *out, size_t size) {
+    if (!in || in[0] != '/' || strstr(in, "/../") || !strcmp(in, "/..") ||
+        (strlen(in) >= 3 && !strcmp(in + strlen(in) - 3, "/.."))) return -1;
+    int n = snprintf(out, size, "%s%s", root, in);
+    return n < 0 || (size_t)n >= size ? -1 : 0;
+}
+static void action_exec(char **v, int n) {
+    if (n < 2 || n > 28) return;
+    char path[1024]; if (guest_path(v[1], path, sizeof path)) { fprintf(stderr, "init: invalid exec path %s\\n", v[1]); return; }
+    pid_t p = fork();
+    if (p < 0) { perror("init: exec fork"); return; }
+    if (!p) {
+        char *av[32]; int k = 0;
+        av[k++] = (char *)engine; av[k++] = "-L"; av[k++] = (char *)root; av[k++] = path;
+        for (int i = 2; i < n && k < 31; i++) av[k++] = v[i];
+        av[k] = 0; execv(engine, av); _exit(127);
+    }
+    int status; while (waitpid(p, &status, 0) < 0 && errno == EINTR) {}
+}
 static void run_actions(void) {
     for (int i = 0; i < nactions; i++) {
         struct action *a = &Actions[i];
         if (!a->queued) continue;
         a->queued = 0;
         for (int c = 0; c < a->ncmd; c++) {
-            char **v = a->argv[c]; int n = a->argc[c];
+            char **v = a->argv[c]; int n = a->argc[c]; char path[1024];
             if (!n) continue;
             if (!strcmp(v[0], "setprop") && n >= 3) setprop(v[1], v[2]);
             else if (!strcmp(v[0], "start") && n >= 2) start(v[1]);
@@ -272,10 +292,54 @@ static void run_actions(void) {
             else if (!strcmp(v[0], "class_reset") && n >= 2) class_reset(v[1]);
             else if (!strcmp(v[0], "trigger") && n >= 2) queue_event(v[1]);
             else if (!strcmp(v[0], "export") && n >= 3) setenv(v[1], v[2], 1);
-            else if (!strcmp(v[0], "mkdir") && n >= 2 && v[1][0] == '/') {
-                char path[1024]; snprintf(path, sizeof path, "%s%s", root, v[1]);
-                if (mkdir(path, 0771) && errno != EEXIST) fprintf(stderr, "init: mkdir %s: %s\n", path, strerror(errno));
-            } else fprintf(stderr, "init: unsupported rc command '%s' in trigger '%s'\n", v[0], a->trigger);
+            else if (!strcmp(v[0], "mkdir") && n >= 2 && !guest_path(v[1], path, sizeof path)) {
+                mode_t mode = n > 2 ? (mode_t)strtol(v[2], 0, 8) : 0755;
+                if (mkdir(path, mode) && errno != EEXIST) fprintf(stderr, "init: mkdir %s: %s\\n", path, strerror(errno));
+                if (n > 3) chown(path, aid(v[3]), n > 4 ? aid(v[4]) : (gid_t)-1);
+            } else if (!strcmp(v[0], "write") && n >= 3 && !guest_path(v[1], path, sizeof path)) {
+                int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+                if (fd < 0) fprintf(stderr, "init: write %s: %s\\n", path, strerror(errno));
+                else { if (write_all(fd, v[2], strlen(v[2])) < 0) fprintf(stderr, "init: write %s failed: %s\\n", path, strerror(errno)); close(fd); }
+            } else if (!strcmp(v[0], "chmod") && n >= 3 && !guest_path(v[2], path, sizeof path)) {
+                if (chmod(path, (mode_t)strtol(v[1], 0, 8))) fprintf(stderr, "init: chmod %s: %s\\n", path, strerror(errno));
+            } else if ((!strcmp(v[0], "chown") || !strcmp(v[0], "chgrp")) && n >= 3 && !guest_path(v[2], path, sizeof path)) {
+                char *sep = strchr(v[1], ':'); int uid = -1, gid = -1;
+                if (!strcmp(v[0], "chgrp")) gid = aid(v[1]);
+                else if (sep) { *sep++ = 0; uid = aid(v[1]); gid = aid(sep); }
+                else uid = aid(v[1]);
+                if (chown(path, uid < 0 ? (uid_t)-1 : (uid_t)uid, gid < 0 ? (gid_t)-1 : (gid_t)gid))
+                    fprintf(stderr, "init: %s %s: %s\\n", v[0], path, strerror(errno));
+            } else if (!strcmp(v[0], "symlink") && n >= 3 && !guest_path(v[2], path, sizeof path)) {
+                unlink(path); if (symlink(v[1], path)) fprintf(stderr, "init: symlink %s: %s\\n", path, strerror(errno));
+            } else if (!strcmp(v[0], "rm") && n >= 2 && !guest_path(v[1], path, sizeof path)) {
+                if (unlink(path) && errno != ENOENT) fprintf(stderr, "init: rm %s: %s\\n", path, strerror(errno));
+            } else if (!strcmp(v[0], "rmdir") && n >= 2 && !guest_path(v[1], path, sizeof path)) {
+                if (rmdir(path) && errno != ENOENT) fprintf(stderr, "init: rmdir %s: %s\\n", path, strerror(errno));
+            } else if (!strcmp(v[0], "wait") && n >= 2 && !guest_path(v[1], path, sizeof path)) {
+                int timeout = n > 2 ? atoi(v[2]) : 5; time_t end = time(0) + (timeout > 0 ? timeout : 5);
+                while (access(path, F_OK) && time(0) < end) usleep(50000);
+                if (access(path, F_OK)) fprintf(stderr, "init: wait timed out: %s\\n", path);
+            } else if (!strcmp(v[0], "exec")) action_exec(v, n);
+            else if (!strcmp(v[0], "mount") && n >= 4 && !guest_path(v[3], path, sizeof path)) {
+                unsigned long flags = 0; char opts[256] = {0};
+                for (int j = 4; j < n; j++) {
+                    if (!strcmp(v[j], "ro")) flags |= MS_RDONLY;
+                    else if (!strcmp(v[j], "rw")) flags &= ~MS_RDONLY;
+                    else if (!strcmp(v[j], "nosuid")) flags |= MS_NOSUID;
+                    else if (!strcmp(v[j], "nodev")) flags |= MS_NODEV;
+                    else if (!strcmp(v[j], "noexec")) flags |= MS_NOEXEC;
+                    else if (!strcmp(v[j], "remount")) flags |= MS_REMOUNT;
+                    else if (!strcmp(v[j], "bind")) flags |= MS_BIND;
+                    else { if (*opts) strncat(opts, ",", sizeof opts - strlen(opts) - 1); strncat(opts, v[j], sizeof opts - strlen(opts) - 1); }
+                }
+                if (mount(v[2], path, v[1], flags, *opts ? opts : 0))
+                    fprintf(stderr, "init: mount %s on %s: %s\\n", v[1], path, strerror(errno));
+            } else if (!strcmp(v[0], "umount") && n >= 2 && !guest_path(v[1], path, sizeof path)) {
+                if (umount(path) && errno != EINVAL && errno != ENOENT) fprintf(stderr, "init: umount %s: %s\\n", path, strerror(errno));
+            } else if (!strcmp(v[0], "hostname") && n >= 2) setprop("init.hostname", v[1]);
+            else if (!strcmp(v[0], "domainname") && n >= 2) setprop("init.domainname", v[1]);
+            else if (!strcmp(v[0], "loglevel") && n >= 2) setprop("init.loglevel", v[1]);
+            else fprintf(stderr, "init: unsupported/invalid rc command '%s' in trigger '%s'\\n", v[0], a->trigger);
         }
     }
 }
