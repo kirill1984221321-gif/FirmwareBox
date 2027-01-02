@@ -95,8 +95,9 @@ static void ref(int pid, uint32_t h, int strong, int delta) {
     if (strong) { l->s += delta; N[l->node].strong += delta; } else { l->w += delta; N[l->node].weak += delta; }
     if (delta < 0) settle(l->node);
 }
-/* BC_FREE_BUFFER drops the per-process handle's temporary buffer reference,
- * not the node's global strong/weak count (kernel Binder buffer-release rule). */
+/* SENSES distinguishes temporary handle references in a received buffer
+ * from the daemon's owner-node reference count. BC_FREE_BUFFER drops only the
+ * former; changing the owner count here caused premature node-release reports. */
 static void ref_buffer(int pid, uint32_t h, int strong) {
     struct link *l = h ? link_of(pid, h) : 0;
     if (!l) return;
