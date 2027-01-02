@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Protocol-level Binder stress test against the real native binderd executable."""
+import array
+import os
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+MAGIC = 0x53420000
+MAX_FDS = 253
+SB_HELLO, SB_SET_CTX_MGR, SB_TRANSACT, SB_REPLY = 1, 2, 4, 5
+SB_REF_DONE, SB_LOOPER, SB_DEATH, SB_DEAD_DONE = 7, 8, 9, 10
+SB_WAIT, SB_BYE, SB_ASYNC_DONE, SB_NODE_FREE = 11, 13, 14, 15
+SB_R_OK, SB_R_TRANSACTION, SB_R_REPLY = 64, 66, 67
+SB_R_ACK, SB_R_COMPLETE, SB_R_REF, SB_R_DEAD_BINDER = 72, 73, 70, 74
+TF_ONE_WAY, TF_ACCEPT_FDS = 1, 16
+BINDER, HANDLE, FD = 0x73622A85, 0x73682A85, 0x66642A85
+HEADER = struct.Struct("<IHHII")
+TXN = struct.Struct("<IIIIIIQQQQ")
+OBJ = struct.Struct("<IIII")
+PC = struct.Struct("<IIQQ")
+TIMEOUT = 4.0
+
+def frame(sock, kind, body=b"", fds=()):
+    h = HEADER.pack(16 + len(body), kind, len(fds), os.getpid(), MAGIC)
+    if fds:
+        rights = array.array("i", fds)
+        sent = sock.sendmsg([h, body], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, rights)])
+        if sent < len(h) + len(body):
+            sock.sendall((h + body)[sent:])
+    else:
+        sock.sendall(h + body)
+
+def recv_exact(sock, count):
+    out = bytearray()
+    while len(out) < count:
+        part = sock.recv(count - len(out))
+        if not part:
+            raise AssertionError("Binder daemon closed a client connection")
+        out += part
+    return bytes(out)
+
+def recv_frame(sock, timeout=TIMEOUT):
+    sock.settimeout(timeout)
+    head = bytearray()
+    received_fds = []
+    while len(head) < 16:
+        data, anc, flags, addr = sock.recvmsg(16 - len(head), socket.CMSG_SPACE(MAX_FDS * 4))
+        if not data:
+            raise AssertionError("Binder daemon closed before a response")
+        head += data
+        if flags & socket.MSG_CTRUNC:
+            raise AssertionError("SCM_RIGHTS response was truncated")
+        for level, kind, raw in anc:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                values = array.array("i")
+                values.frombytes(raw[:len(raw) - len(raw) % values.itemsize])
+                received_fds.extend(values.tolist())
+    length, kind, nfds, tid, flags = HEADER.unpack(head)
+    if length < 16 or length > 4 * 1024 * 1024:
+        raise AssertionError("invalid Binder response frame length")
+    if flags & 0xFFFF0000 != MAGIC:
+        raise AssertionError("Binder response magic mismatch")
+    body = recv_exact(sock, length - 16)
+    if len(received_fds) != nfds:
+        for fd in received_fds:
+            os.close(fd)
+        raise AssertionError(f"SCM_RIGHTS count mismatch: header={nfds}, actual={len(received_fds)}")
+    return kind, body, received_fds
+
+def expect(sock, wanted, timeout=TIMEOUT):
+    kind, body, fds = recv_frame(sock, timeout)
+    if kind != wanted:
+        for fd in fds:
+            os.close(fd)
+        raise AssertionError(f"expected Binder response {wanted}, got {kind}")
+    return body, fds
+
+def drain_ack(sock):
+    seen = set()
+    deadline = time.monotonic() + TIMEOUT
+    while not {SB_R_ACK, SB_R_COMPLETE}.issubset(seen):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(f"timed out waiting for ACK/COMPLETE, got {seen}")
+        kind, body, fds = recv_frame(sock, remaining)
+        for fd in fds:
+            os.close(fd)
+        seen.add(kind)
+    return seen
+
+def hello(sock, virtual_pid):
+    frame(sock, SB_HELLO, struct.pack("<IIII", virtual_pid, os.getuid(), os.getgid(), 1))
+    expect(sock, SB_R_OK)
+
+def transaction(handle, code, flags, data=b"", offsets=b""):
+    header = TXN.pack(handle, code, flags, 0, 0, 0, 0, 0, len(data), len(offsets))
+    return header + data + offsets
+
+def send_fd_transaction(sock, fd, code):
+    data = OBJ.pack(FD, 0, 0, 0)
+    body = transaction(0, code, TF_ACCEPT_FDS, data, struct.pack("<Q", 0))
+    frame(sock, SB_TRANSACT, body, [fd])
+
+def main():
+    daemon = os.path.abspath(sys.argv[1])
+    with tempfile.TemporaryDirectory(prefix="binderd-stress-") as td:
+        path = os.path.join(td, "binder.sock")
+        log = open(os.path.join(td, "binderd.log"), "wb")
+        proc = subprocess.Popen([daemon, path], stdout=log, stderr=subprocess.STDOUT)
+        a = b = None
+        try:
+            deadline = time.monotonic() + 5
+            while not os.path.exists(path) and time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise AssertionError("binderd exited before creating its socket")
+                time.sleep(0.02)
+            assert os.path.exists(path), "binderd socket was not created"
+
+            a = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            a.connect(path)
+            hello(a, 41001)
+            frame(a, SB_SET_CTX_MGR)
+            expect(a, SB_R_OK)
+            frame(a, SB_LOOPER, struct.pack("<I", 1))
+            frame(a, SB_WAIT)
+
+            b = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            b.connect(path)
+            hello(b, 41002)
+
+            # Send an FD and a local Binder object in one parcel. The receiver must
+            # get a valid descriptor and a translated handle for the nested call.
+            read_fd, write_fd = os.pipe()
+            os.write(write_fd, b"F")
+            os.close(write_fd)
+            data = OBJ.pack(FD, 0, 0, 0) + OBJ.pack(BINDER, 0, 0x12345000, 0xABCDEF00)
+            body = transaction(0, 100, TF_ACCEPT_FDS, data, struct.pack("<QQ", 0, 16))
+            frame(b, SB_TRANSACT, body, [read_fd])
+            os.close(read_fd)
+            drain_ack(b)
+
+            _, received = expect(a, SB_R_TRANSACTION)
+            assert len(received) == 1, f"expected one passed FD, got {len(received)}"
+            assert os.read(received[0], 1) == b"F", "passed FD did not preserve the pipe"
+            os.close(received[0])
+
+            txn = TXN.unpack_from(_)
+            data_size, offsets_size = txn[8], txn[9]
+            payload = _[TXN.size:TXN.size + data_size]
+            binder = OBJ.unpack_from(payload, 16)
+            assert binder[0] == HANDLE and binder[2] > 0, f"Binder object was not translated to a handle: {binder}"
+            handle = binder[2]
+            death_cookie = 0xDEADBEEF12345678
+            frame(a, SB_DEATH, struct.pack("<IIQ", 0, handle, death_cookie))
+
+            # Nested synchronous call from A back to the original B transaction
+            # sender. Returning B's handle as an object exercises home translation
+            # and the transaction-buffer NODE_FREE accounting path.
+            returned_handle = OBJ.pack(HANDLE, 0, handle, 0)
+            nested = transaction(handle, 101, 0, returned_handle, struct.pack("<Q", 0))
+            frame(a, SB_TRANSACT, nested)
+            drain_ack(a)
+            kind, nested_body, nested_fds = recv_frame(b)
+            assert kind == SB_R_TRANSACTION, f"expected nested Binder call, got {kind}"
+            for fd in nested_fds:
+                os.close(fd)
+            nested_txn = TXN.unpack_from(nested_body)
+            nested_data = nested_body[TXN.size:TXN.size + nested_txn[8]]
+            returned = OBJ.unpack_from(nested_data)
+            assert returned[0] == BINDER, f"home object was not translated back: {returned}"
+            frame(b, SB_NODE_FREE, PC.pack(1, 0, returned[2], returned[3]))
+            frame(b, SB_REPLY, transaction(0, 0, 0))
+            drain_ack(b)
+            expect(a, SB_R_REPLY)
+
+            # Complete the original synchronous request.
+            frame(a, SB_REPLY, transaction(0, 0, 0))
+            drain_ack(a)
+            expect(b, SB_R_REPLY)
+
+            # Exercise one-way serialization and its explicit completion signal.
+            frame(a, SB_WAIT)
+            frame(b, SB_TRANSACT, transaction(0, 102, TF_ONE_WAY))
+            drain_ack(b)
+            expect(a, SB_R_TRANSACTION)
+            frame(a, SB_ASYNC_DONE)
+
+            # Repeated FD transfers and sync replies catch descriptor leaks and
+            # queue lifetime errors under repeated traffic.
+            for i in range(32):
+                frame(a, SB_WAIT)
+                rfd, wfd = os.pipe()
+                os.write(wfd, bytes([i]))
+                os.close(wfd)
+                send_fd_transaction(b, rfd, 200 + i)
+                os.close(rfd)
+                drain_ack(b)
+                _, fds = expect(a, SB_R_TRANSACTION)
+                assert len(fds) == 1 and os.read(fds[0], 1) == bytes([i])
+                os.close(fds[0])
+                frame(a, SB_REPLY, transaction(0, 0, 0))
+                drain_ack(a)
+                expect(b, SB_R_REPLY)
+
+            # B's disconnect must deliver the registered death notification.
+            frame(a, SB_WAIT)
+            b.close()
+            b = None
+            death, fds = expect(a, SB_R_DEAD_BINDER, timeout=5)
+            assert not fds and struct.unpack("<Q", death)[0] == death_cookie
+            frame(a, SB_DEAD_DONE, struct.pack("<Q", death_cookie))
+
+            # Repeated client lifecycle / FD cleanup.
+            baseline = len(os.listdir(f"/proc/{proc.pid}/fd"))
+            for i in range(120):
+                c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                c.connect(path)
+                hello(c, 50000 + i)
+                frame(c, SB_BYE)
+                c.close()
+            time.sleep(0.25)
+            after = len(os.listdir(f"/proc/{proc.pid}/fd"))
+            assert after <= baseline + 1, f"daemon FD leak: before={baseline}, after={after}"
+            assert proc.poll() is None, "binderd exited during stress test"
+            print(f"BINDER_STRESS_OK fd_baseline={baseline} fd_after={after} fd_transfers=33 client_cycles=120")
+        finally:
+            for client in (a, b):
+                if client:
+                    try:
+                        client.close()
+                    except OSError:
+                        pass
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            log.close()
+            if proc.returncode not in (0, -signal.SIGTERM):
+                raise AssertionError(f"binderd exited unexpectedly with {proc.returncode}; see {td}/binderd.log")
+
+if __name__ == "__main__":
+    main()
