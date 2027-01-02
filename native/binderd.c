@@ -93,7 +93,8 @@ static void ref(int pid, uint32_t h, int strong, int delta) {
 }
 static void deliver(struct conn *t, struct msg *m) {
     if (put(t, m->type, m->b, m->len, m->fds, m->nfds) < 0 && t && t->fd >= 0) shutdown(t->fd, SHUT_RDWR);
-    for (int i = 0; i < m->nfds; i++) close(m->fds[i]); free(m);
+    for (int i = 0; i < m->nfds; i++) close(m->fds[i]);
+    free(m);
 }
 static void flush(void) {
     for (struct msg **p = &Q; *p;) {
@@ -185,7 +186,8 @@ done:
 static void drop(struct conn *c) {
     int pid = c->pid;
     close(c->fd); c->fd = -1; free(c->buf); c->buf = 0;
-    for (int i = 0; i < c->nfds; i++) close(c->fds[i]); c->nfds = 0;
+    for (int i = 0; i < c->nfds; i++) close(c->fds[i]);
+    c->nfds = 0;
     for (int i = 0; i < c->depth; i++) if (c->in[i]) { if (c->in[i]->awaiting) c->in[i]->awaiting--; put(c->in[i], SB_R_DEAD_REPLY, 0, 0, 0, 0); }
     for (int i = 0; i < NC; i++) for (int k = 0; k < C[i].depth; k++) if (C[i].in[k] == c) C[i].in[k] = 0;
     for (struct msg *m = Q; m; m = m->next) if (m->from == c) m->from = 0;
@@ -277,15 +279,29 @@ int main(int argc, char **argv) {
             struct conn *c = &C[map[k]];
             if (!p[k].revents || c->fd != p[k].fd) continue;
             if (c->cap - c->have < 65536) c->buf = realloc(c->buf, c->cap = c->have + 131072);
-            char ctl[CMSG_SPACE(64 * sizeof(int))];
+            char ctl[CMSG_SPACE(SB_MAXFDS * sizeof(int))];
             struct iovec v = { c->buf + c->have, c->cap - c->have };
             struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = sizeof ctl };
             ssize_t r = recvmsg(c->fd, &m, MSG_CMSG_CLOEXEC);
             if (r <= 0) { drop(c); continue; }
-            for (struct cmsghdr *q = CMSG_FIRSTHDR(&m); q; q = CMSG_NXTHDR(&m, q))
-                if (q->cmsg_len < CMSG_LEN(0)) { drop(c); break; }
-            for (unsigned j = 0; j < (q->cmsg_len - CMSG_LEN(0)) / sizeof(int); j++) { int received; memcpy(&received, CMSG_DATA(q) + j * sizeof(int), sizeof received); if (c->nfds >= SB_MAXFDS) { close(received); drop(c); break; } c->fds[c->nfds++] = received; }
-            if (m.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) { fprintf(stderr, "binderd: truncated socket frame pid=%d\n", c->pid); drop(c); continue; }
+            int bad_control = 0;
+            for (struct cmsghdr *q = CMSG_FIRSTHDR(&m); q; q = CMSG_NXTHDR(&m, q)) {
+                if (q->cmsg_level != SOL_SOCKET || q->cmsg_type != SCM_RIGHTS) continue;
+                if (q->cmsg_len < CMSG_LEN(0) || (q->cmsg_len - CMSG_LEN(0)) % sizeof(int)) { bad_control = 1; break; }
+                unsigned count = (unsigned)((q->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+                for (unsigned j = 0; j < count; j++) {
+                    int received;
+                    memcpy(&received, CMSG_DATA(q) + j * sizeof(int), sizeof received);
+                    if (c->nfds >= SB_MAXFDS) { close(received); bad_control = 1; break; }
+                    c->fds[c->nfds++] = received;
+                }
+                if (bad_control) break;
+            }
+            if (bad_control || (m.msg_flags & (MSG_CTRUNC | MSG_TRUNC))) {
+                fprintf(stderr, "binderd: invalid/truncated ancillary data pid=%d\\n", c->pid);
+                drop(c);
+                continue;
+            }
             c->have += r;
             struct sb_hdr h;
             while (c->fd >= 0 && c->have >= (int)sizeof h) {
