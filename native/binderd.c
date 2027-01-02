@@ -310,7 +310,7 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         c->pid = ((struct sb_hello *)b)->pid;
         c->uid = service_uid(c->pid, ((struct sb_hello *)b)->uid);
         put(c, SB_R_OK, 0, 0, 0, 0); break;
-    case SB_SET_CTX_MGR: N[0] = (struct node){ c->pid, 0, 0 }; put(c, SB_R_OK, 0, 0, 0, 0); fprintf(stderr, "binderd: context manager pid %d\n", c->pid); break;
+    case SB_SET_CTX_MGR: N[0] = (struct node){ .pid = c->pid }; put(c, SB_R_OK, 0, 0, 0, 0); fprintf(stderr, "binderd: context manager pid %d\n", c->pid); break;
     case SB_TRANSACT: case SB_REPLY: transact(c, h->type == SB_REPLY, b, len, fds, nf); return;
     case SB_LOOPER: {
         uint32_t state; memcpy(&state, b, sizeof state);
@@ -327,7 +327,7 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         if (d->op == 0) {
             struct link *l = calloc(1, sizeof *l);
             if (!l) { drop(c); break; }
-            *l = (struct link){ D, c->pid, n, d->cookie }; D = l;
+            *l = (struct link){ .next = D, .pid = c->pid, .node = n, .cookie = d->cookie }; D = l;
         } else if (d->op == 1) { for (struct link **p = &D; *p; p = &(*p)->next) if ((*p)->pid == c->pid && (*p)->cookie == d->cookie) { *p = (*p)->next; break; }
             put(c, SB_R_CLEAR_DEATH_DONE, &d->cookie, 8, 0, 0); }
         break; }
@@ -395,7 +395,8 @@ int main(int argc, char **argv) {
     for (;;) {
         struct pollfd p[NC + 1] = { { ls, POLLIN, 0 } }; int map[NC + 1], n = 1;
         for (int i = 0; i < NC; i++) if (C[i].fd >= 0) { p[n] = (struct pollfd){ C[i].fd, POLLIN, 0 }; map[n++] = i; }
-        int ready = poll(p, n, -1);
+        int ready = poll(p, n, 1000);
+        if (stopping) break;
         if (ready < 0) {
             if (errno == EINTR && stopping) break;
             if (errno == EINTR) continue;
