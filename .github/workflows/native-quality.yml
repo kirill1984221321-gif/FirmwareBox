@@ -50,8 +50,8 @@ jobs:
           clang --analyze -std=gnu11 native/init.c -Xanalyzer -analyzer-output=text
       - name: GCC analyzer
         run: |
-          gcc -std=gnu11 -fanalyzer -Wall -I /tmp/senses/qemu/src -fsyntax-only native/binderd.c
-          gcc -std=gnu11 -fanalyzer -Wall -fsyntax-only native/init.c
+          gcc -std=gnu11 -fanalyzer -Wall -I /tmp/senses/qemu/src -c native/binderd.c -o /tmp/binderd-analyzer.o
+          gcc -std=gnu11 -fanalyzer -Wall -c native/init.c -o /tmp/init-analyzer.o
       - name: Cppcheck audit
         run: |
           cppcheck --enable=warning,performance,portability --inline-suppr \
