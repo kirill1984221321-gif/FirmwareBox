@@ -56,7 +56,15 @@ for n in sf ba; do grep -a -vE "^(R[0-9]|PSR)" /tmp/$n.log | grep -a -iE "qemu|s
 grep -a -E "^(R0|R1|PSR)" /tmp/sf.log | head -5 >/tmp/reg.log
 tail -12 /tmp/bd.log >/tmp/bdt.log
 grep -a -E "PC=|LR=|=0x" /tmp/sf.log >/tmp/bt.log
-python3 ci/symbolize.py /tmp/bt.log >/tmp/sym.log 2>&1
+python3 ci/symbolize.py /tmp/bt.log >/tmp/sym.log 2>&1 || true
+grep -a -E "PC=|LR=" "$R/zygote.log" >/tmp/zt.bt 2>/dev/null || true
+python3 ci/symbolize.py /tmp/zt.bt >/tmp/zt.sym.log 2>&1 || true
+echo "::notice::zygote-symbols%0A$(msg /tmp/zt.sym.log)"
+for f in "$R"/binder-*.log; do
+  [ -f "$f" ] || continue
+  grep -a -iE "warn|invalid|failed|mismatch|not our|unmatched" "$f" | tail -12 >>/tmp/binder-warnings.log
+done
+[ ! -f /tmp/binder-warnings.log ] || echo "::notice::binder-warnings%0A$(msg /tmp/binder-warnings.log)"
 echo "::notice::graphics surfaceflinger=$alive fb_nonzero_bytes=$pixels%0A$(msg /tmp/svc2.log)"
 python3 ci/logcat.py /tmp/all.bin 600 | grep -E "^[EWF]/" | grep -iE "heap|memory|ashmem|fd|boot|fatal" | head -14 >/tmp/err.log
 grep -a "^init:" /tmp/init.log | head -14 >/tmp/i.log
