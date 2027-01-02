@@ -169,6 +169,13 @@ def main():
             assert binder[0] == HANDLE and binder[2] > 0, f"Binder object was not translated to a handle: {binder}"
             handle = binder[2]
             death_cookie = 0xDEADBEEF12345678
+            # Repeated request/clear cycles must free the death-watch allocations.
+            for i in range(24):
+                cookie = death_cookie + i
+                frame(a, SB_DEATH, struct.pack("<IIQ", 0, handle, cookie))
+                frame(a, SB_DEATH, struct.pack("<IIQ", 1, handle, cookie))
+                cleared, fds = expect(a, 74)  # SB_R_CLEAR_DEATH_DONE
+                assert not fds and struct.unpack("<Q", cleared)[0] == cookie
             frame(a, SB_DEATH, struct.pack("<IIQ", 0, handle, death_cookie))
 
             # Nested synchronous call from A back to the original B transaction
