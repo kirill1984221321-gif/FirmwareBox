@@ -1,0 +1,57 @@
+name: native-quality
+on:
+  push:
+    paths:
+      - "native/**"
+      - "ci/binderd-stress.py"
+      - "ci/init-restart-test.py"
+      - ".github/workflows/native-quality.yml"
+  pull_request:
+    paths:
+      - "native/**"
+      - "ci/binderd-stress.py"
+      - "ci/init-restart-test.py"
+      - ".github/workflows/native-quality.yml"
+  workflow_dispatch:
+jobs:
+  sanitizers-and-static-analysis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native analysis tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq clang cppcheck gcc python3
+      - name: Fetch pinned SENSES protocol header
+        run: |
+          git clone -q --depth 1 https://github.com/Istratii-tech/SENSES.git /tmp/senses
+          git -C /tmp/senses fetch -q --depth 1 origin 0ec68b7a6733e01174f9a768a0c2410a0871fd67
+          git -C /tmp/senses checkout -q FETCH_HEAD
+      - name: Build native components with ASan and UBSan
+        run: |
+          mkdir -p out
+          gcc -std=gnu11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I /tmp/senses/qemu/src native/binderd.c -o out/binderd-asan
+          gcc -std=gnu11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer \
+            native/init.c -o out/init-asan
+      - name: Binder protocol stress test
+        env:
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: python3 ci/binderd-stress.py out/binderd-asan
+      - name: Repeated init Boot Stop and input forwarding
+        run: python3 ci/init-restart-test.py
+      - name: Clang static analyzer
+        run: |
+          clang --analyze -std=gnu11 -I /tmp/senses/qemu/src native/binderd.c -Xanalyzer -analyzer-output=text
+          clang --analyze -std=gnu11 native/init.c -Xanalyzer -analyzer-output=text
+      - name: GCC analyzer
+        run: |
+          gcc -std=gnu11 -fanalyzer -Wall -I /tmp/senses/qemu/src -fsyntax-only native/binderd.c
+          gcc -std=gnu11 -fanalyzer -Wall -fsyntax-only native/init.c
+      - name: Cppcheck audit
+        run: |
+          cppcheck --enable=warning,performance,portability --inline-suppr \
+            --suppress=missingIncludeSystem --error-exitcode=1 \
+            -I /tmp/senses/qemu/src native/binderd.c native/init.c
