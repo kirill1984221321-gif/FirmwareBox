@@ -2,6 +2,7 @@
  * References are counted per node; one-way calls to a node are delivered one at a time. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
