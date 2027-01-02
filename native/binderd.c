@@ -260,6 +260,19 @@ static void drop(struct conn *c) {
     if (c->async_node) { N[c->async_node - 1].busy = 0; call_done(c->async_node - 1); }
     for (int i = 0; i < c->depth; i++) call_done(c->in_node[i]);
     for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == pid) return;
+    /* Fail synchronous work queued for a process that has no Binder threads left. */
+    for (struct msg **p = &Q; *p;) {
+        struct msg *m = *p;
+        if (m->pid != pid) { p = &m->next; continue; }
+        *p = m->next;
+        if (m->from && m->from->fd >= 0 && !m->oneway) {
+            if (m->from->awaiting > 0) m->from->awaiting--;
+            put(m->from, SB_R_DEAD_REPLY, 0, 0, 0, 0);
+        }
+        if (m->node > 0) call_done(m->node);
+        for (int i = 0; i < m->nfds; i++) close(m->fds[i]);
+        free(m);
+    }
     /* A process owns its death watches and handles until its last Binder thread exits. */
     for (struct link **p = &D; *p;) {
         if ((*p)->pid == pid) { struct link *old = *p; *p = old->next; free(old); }
