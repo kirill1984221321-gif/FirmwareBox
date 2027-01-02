@@ -61,7 +61,8 @@ static void rc(const char *rel) {
     FILE *f = guest_file(rel); char l[1024]; struct svc *s = 0; int action = 0;
     while (f && fgets(l, sizeof l, f)) {
         char *w[24]; int n = 0;
-        char *save = NULL;\n        for (char *t = strtok_r(l, " \\t\\r\\n", &save); t && n < 23; t = strtok_r(NULL, " \\t\\r\\n", &save)) w[n++] = t;
+        char *save = NULL;
+        for (char *t = strtok_r(l, " \t\r\n", &save); t && n < 23; t = strtok_r(NULL, " \t\r\n", &save)) w[n++] = t;
         if (!n || w[0][0] == '#') continue;
         if (!strcmp(w[0], "on")) { s = 0; action = n > 1 && strncmp(w[1], "property:", 9); }
         else if (!strcmp(w[0], "service") && n > 2 && ns < 64) {
