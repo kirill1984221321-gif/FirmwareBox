@@ -74,6 +74,7 @@ jobs:
       - run: |
           set -o pipefail
           python3 ci/merge.py
+          test ! -e ae/app/src/test/java/app/aemu/core/PldHintsTest.kt.kt
           cd ae
           sh gradlew --no-daemon testDebugUnitTest assembleDebug 2>&1 | tee ../build.log || {
             msg=$(grep -E -A6 '^e:|What went wrong|error:' ../build.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
