@@ -132,8 +132,8 @@ static void hold_returned_nodes(int pid, int type, const void *body, int len) {
                 /* Match binder_transaction_buffer_release(): transaction buffers
                  * own a local strong/weak reference until the guest frees them. */
                 if (obj.type == BINDER_TYPE_BINDER) {
-                    if (N[n].strong < 0x3fffffff) N[n].strong++;
-                } else if (N[n].weak < 0x3fffffff) N[n].weak++;
+                    if (N[n].strong < 0x3fffffff) { N[n].strong++; N[n].home_s++; }
+                } else if (N[n].weak < 0x3fffffff) { N[n].weak++; N[n].home_w++; }
                 break;
             }
         }
@@ -315,7 +315,7 @@ static void drop(struct conn *c) {
     }
     for (int n = 0; n < nn; n++) if (pid && N[n].pid == pid) {
         /* Buffers owned by the exiting process can no longer issue NODE_FREE. */
-        N[n].buf_s -= N[n].home_s; N[n].buf_w -= N[n].home_w;
+        N[n].strong -= N[n].home_s; N[n].weak -= N[n].home_w;
         N[n].home_s = N[n].home_w = 0;
         N[n].pid = 0;
         for (struct link *d = D; d; d = d->next) if (d->node == n) {
@@ -470,7 +470,7 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         if (d->op > 1) { drop(c); break; }
         for (int n = 1; n < nn; n++) {
             if (N[n].pid == c->pid && N[n].ptr == d->ptr && N[n].cookie == d->cookie) {
-                int *refs = d->op ? &N[n].buf_s : &N[n].buf_w;
+                int *refs = d->op ? &N[n].strong : &N[n].weak;
                 int *home = d->op ? &N[n].home_s : &N[n].home_w;
                 if (*refs > 0 && *home > 0) { (*refs)--; (*home)--; settle(n); }
                 else fprintf(stderr, "binderd: unmatched NODE_FREE pid=%d ptr=%llx cookie=%llx op=%u\n",
