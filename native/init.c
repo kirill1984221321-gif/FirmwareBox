@@ -19,10 +19,16 @@
 #include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 struct info { char name[32]; volatile uint32_t serial; char value[92]; };
 struct area { volatile uint32_t count, serial; uint32_t magic, version, reserved[4], toc[247]; };
+struct action { char trigger[128]; char *argv[32][24]; int argc[32], ncmd, queued; };
+static struct action Actions[128]; static int nactions;
 static struct area *A; static int area_fd; static const char *root, *engine;
-static struct svc { char name[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started, pid; char groups[128]; } S[64]; static int ns;
+static struct svc { char name[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started, pid, oneshot, disabled, stopping; time_t restart_at; char groups[128]; } S[64]; static int ns;
+static void queue_property(const char *key, const char *value);
+static void queue_event(const char *name);
+static void run_actions(void);
 
 static void setprop(const char *k, const char *v) {
     if (strlen(k) >= 32 || strlen(v) >= 92) return;
@@ -32,6 +38,7 @@ static void setprop(const char *k, const char *v) {
     strcpy(p[i].name, k); strcpy(p[i].value, v); p[i].serial = strlen(v) << 24 | ((p[i].serial + 2) & 0xffffff);
     if (i == A->count) { A->toc[i] = strlen(k) << 24 | (1024 + i * sizeof *p); A->count++; }
     A->serial++; syscall(SYS_futex, &A->serial, FUTEX_WAKE, 1000, 0, 0, 0);
+    queue_property(k, v);
 }
 static int aid(const char *n) {
     static const struct { const char *n; int id; } t[] = { {"root",0},{"system",1000},{"radio",1001},{"bluetooth",1002},{"graphics",1003},{"input",1004},
@@ -58,28 +65,35 @@ static void props(const char *rel) {
     if (f) fclose(f);
 }
 static void rc(const char *rel) {
-    FILE *f = guest_file(rel); char l[1024]; struct svc *s = 0; int action = 0;
+    FILE *f = guest_file(rel); char l[1024]; struct svc *s = 0; struct action *a = 0;
     while (f && fgets(l, sizeof l, f)) {
-        char *w[24]; int n = 0;
-        char *save = NULL;
+        char *w[24]; int n = 0; char *save = NULL;
         for (char *t = strtok_r(l, " \t\r\n", &save); t && n < 23; t = strtok_r(NULL, " \t\r\n", &save)) w[n++] = t;
         if (!n || w[0][0] == '#') continue;
-        if (!strcmp(w[0], "on")) { s = 0; action = n > 1 && strncmp(w[1], "property:", 9); }
-        else if (!strcmp(w[0], "service") && n > 2 && ns < 64) {
-            s = &S[ns++]; action = 0; snprintf(s->name, sizeof s->name, "%s", w[1]);
-            for (int i = 2; i < n; i++) s->argv[s->argc++] = strdup(w[i]);
+        if (!strcmp(w[0], "on") && n > 1) {
+            s = 0;
+            if (nactions < 128) { a = &Actions[nactions++]; memset(a, 0, sizeof *a); snprintf(a->trigger, sizeof a->trigger, "%s", w[1]); }
+            else a = 0;
+        } else if (!strcmp(w[0], "service") && n > 2 && ns < 64) {
+            s = &S[ns++]; a = 0; memset(s, 0, sizeof *s); s->uid = s->gid = 0;
+            snprintf(s->name, sizeof s->name, "%s", w[1]);
+            for (int i = 2; i < n && s->argc < 23; i++) s->argv[s->argc++] = strdup(w[i]);
         } else if (s && !strcmp(w[0], "user") && n > 1) s->uid = aid(w[1]);
         else if (s && !strcmp(w[0], "group") && n > 1) { s->gid = aid(w[1]);
-            for (int i = 2; i < n; i++) sprintf(s->groups + strlen(s->groups), "%s%d", i > 2 ? "," : "", aid(w[i])); }
+            for (int i = 2; i < n; i++) if (strlen(s->groups) < sizeof s->groups - 16)
+                sprintf(s->groups + strlen(s->groups), "%s%d", i > 2 ? "," : "", aid(w[i])); }
         else if (s && !strcmp(w[0], "socket") && n > 1 && s->nsock < 4) s->sock[s->nsock++] = strdup(w[1]);
         else if (s && !strcmp(w[0], "setenv") && n > 2 && s->nenv < 8) {
             char *entry = NULL;
             if (asprintf(&entry, "%s=%s", w[1], w[2]) >= 0) s->env[s->nenv++] = entry;
             else fprintf(stderr, "init: out of memory parsing setenv for %s\n", s->name);
+        } else if (s && !strcmp(w[0], "oneshot")) s->oneshot = 1;
+        else if (s && !strcmp(w[0], "disabled")) s->disabled = 1;
+        else if (a && a->ncmd < 32) {
+            int ci = a->ncmd, argc = 0;
+            for (int i = 0; i < n && argc < 24; i++) a->argv[ci][argc++] = strdup(w[i]);
+            a->argc[ci] = argc; a->ncmd++;
         }
-        else if (action && !strcmp(w[0], "setprop") && n > 2 && w[2][0] != '$') setprop(w[1], w[2]);
-        else if (action && !strcmp(w[0], "mkdir") && n > 1 && w[1][0] == '/') { char d[1024]; snprintf(d, sizeof d, "%s%s", root, w[1]); mkdir(d, 0771); }
-        else if (action && !strcmp(w[0], "export") && n > 2) setenv(w[1], w[2], 1);
     }
     if (f) fclose(f);
 }
@@ -90,6 +104,7 @@ static int listen_at(const char *name) {
     if (bind(fd, (void *)&a, sizeof a) || listen(fd, 16)) { perror(name); close(fd); return -1; }
     return fd;
 }
+static void stop(const char *name);
 static void start(const char *name) {
     struct svc *s = 0;
     for (int i = 0; i < ns; i++) if (!strcmp(S[i].name, name)) s = &S[i];
@@ -98,11 +113,13 @@ static void start(const char *name) {
         s = &S[ns++]; snprintf(s->name, sizeof s->name, "%s", name);
         if (asprintf(&s->argv[s->argc++], "/system/bin/%s", name) < 0) { s->argc = 0; return; }
     }
-    if (s->started) return;
+    if (s->started || s->pid > 0) return;
+    s->restart_at = 0; s->stopping = 0;
     pid_t child = fork();
     if (child < 0) { perror("init: fork"); return; }
     s->started = 1;
     s->pid = child;
+    { char key[64]; snprintf(key, sizeof key, "init.svc.%s", s->name); setprop(key, "running"); }
     fprintf(stderr, "init: start %s uid=%d gid=%d sockets=%d\n", name, s->uid, s->gid, s->nsock);
     if (child > 0) return;
     s->pid = 0;
@@ -127,6 +144,44 @@ static void start(const char *name) {
     if (asprintf(&av[n++], "%s%s", root, s->argv[0]) < 0) _exit(126);
     for (int i = 1; i < s->argc; i++) av[n++] = s->argv[i];
     av[n] = 0; execv(engine, av); perror("exec"); _exit(127);
+}
+static void stop(const char *name) {
+    for (int i = 0; i < ns; i++) if (!strcmp(S[i].name, name)) {
+        struct svc *s = &S[i]; char key[64];
+        snprintf(key, sizeof key, "init.svc.%s", s->name);
+        if (s->pid > 0) { s->stopping = 1; setprop(key, "stopping"); kill(s->pid, SIGTERM); }
+        else { s->started = 0; setprop(key, "stopped"); }
+        return;
+    }
+}
+static void queue_event(const char *name) {
+    for (int i = 0; i < nactions; i++)
+        if (strncmp(Actions[i].trigger, "property:", 9) && !strcmp(Actions[i].trigger, name)) Actions[i].queued = 1;
+}
+static void queue_property(const char *key, const char *value) {
+    char trigger[256]; snprintf(trigger, sizeof trigger, "property:%s=%s", key, value);
+    for (int i = 0; i < nactions; i++)
+        if (!strcmp(Actions[i].trigger, trigger)) Actions[i].queued = 1;
+}
+static void run_actions(void) {
+    for (int i = 0; i < nactions; i++) {
+        struct action *a = &Actions[i];
+        if (!a->queued) continue;
+        a->queued = 0;
+        for (int c = 0; c < a->ncmd; c++) {
+            char **v = a->argv[c]; int n = a->argc[c];
+            if (!n) continue;
+            if (!strcmp(v[0], "setprop") && n >= 3) setprop(v[1], v[2]);
+            else if (!strcmp(v[0], "start") && n >= 2) start(v[1]);
+            else if (!strcmp(v[0], "stop") && n >= 2) stop(v[1]);
+            else if (!strcmp(v[0], "trigger") && n >= 2) queue_event(v[1]);
+            else if (!strcmp(v[0], "export") && n >= 3) setenv(v[1], v[2], 1);
+            else if (!strcmp(v[0], "mkdir") && n >= 2 && v[1][0] == '/') {
+                char path[1024]; snprintf(path, sizeof path, "%s%s", root, v[1]);
+                if (mkdir(path, 0771) && errno != EEXIST) fprintf(stderr, "init: mkdir %s: %s\n", path, strerror(errno));
+            } else fprintf(stderr, "init: unsupported rc command '%s' in trigger '%s'\n", v[0], a->trigger);
+        }
+    }
 }
 static void virtual_battery(void) {
     static const char *files[][2] = { {"ac/type","Mains"}, {"ac/online","1"}, {"usb/type","USB"}, {"usb/online","0"},
@@ -174,6 +229,7 @@ int main(int argc, char **argv) {
     setenv("PATH", "/system/bin", 1); setenv("LD_LIBRARY_PATH", "/system/lib", 1);
     setprop("ro.kernel.android.checkjni", "0");
     props("default.prop"); rc("init.rc"); rc("init.goldfish.rc"); props("system/build.prop");
+    queue_event("early-init"); queue_event("init"); queue_event("late-init"); queue_event("boot"); run_actions();
     snprintf(path, sizeof path, "%s/dev/creds", root); mkdir(path, 0700); setenv("GUEST_CREDS", path, 1);
     int ps = listen_at("property_service");
     if (ps < 0) { perror("init: property socket"); return 1; }
@@ -186,13 +242,22 @@ int main(int argc, char **argv) {
     for (int i = 3; i < argc; i++) { start(argv[i]); sleep(i == 3 ? 3 : 1); }
     for (;;) {
         struct pollfd p[3] = { { ps, POLLIN, 0 }, { in, POLLIN, 0 }, { quit_on_eof ? 0 : -1, POLLIN, 0 } };
-        int ready = poll(p, 3, 2000), status, dead;
+        run_actions();
+        int ready = poll(p, 3, 250), status, dead;
         static int peak; int now = guests();
         if (now > peak) { peak = now; fprintf(stderr, "init: guest processes peak %d\n", peak); }
         while ((dead = waitpid(-1, &status, WNOHANG)) > 0)
-            for (int i = 0; i < ns; i++) if (S[i].pid == dead)
-                fprintf(stderr, "init: %s exited with %d guest processes left, %s %d\n", S[i].name, now, WIFSIGNALED(status) ? "signal" : "code",
+            for (int i = 0; i < ns; i++) if (S[i].pid == dead) {
+                struct svc *svc = &S[i]; char key[64];
+                fprintf(stderr, "init: %s exited with %d guest processes left, %s %d\n", svc->name, now, WIFSIGNALED(status) ? "signal" : "code",
                         WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+                svc->pid = 0; svc->started = 0;
+                snprintf(key, sizeof key, "init.svc.%s", svc->name);
+                if (svc->stopping) { svc->stopping = 0; setprop(key, "stopped"); }
+                else if (!svc->oneshot && !svc->disabled) { svc->restart_at = time(NULL) + 5; setprop(key, "restarting"); }
+                else setprop(key, "stopped");
+            }
+        for (int i = 0; i < ns; i++) if (S[i].restart_at && time(NULL) >= S[i].restart_at) start(S[i].name);
         if (ready <= 0) continue;
         if (p[1].revents) { if (touch >= 0) close(touch); touch = accept(in, 0, 0); }
         if (p[2].revents) {
@@ -205,7 +270,10 @@ int main(int argc, char **argv) {
         struct { uint32_t cmd; char name[32], value[92]; } m;
         if (recv(c, &m, sizeof m, MSG_WAITALL) == sizeof m && m.cmd == 1) {
             m.name[31] = m.value[91] = 0; fprintf(stderr, "init: set %s=%s\n", m.name, m.value);
-            if (!strcmp(m.name, "ctl.start")) start(m.value); else if (strncmp(m.name, "ctl.", 4)) setprop(m.name, m.value);
+            if (!strcmp(m.name, "ctl.start")) start(m.value);
+            else if (!strcmp(m.name, "ctl.stop")) stop(m.value);
+            else if (strncmp(m.name, "ctl.", 4)) setprop(m.name, m.value);
+            run_actions();
         }
         close(c);
     }
