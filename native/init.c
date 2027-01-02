@@ -27,6 +27,7 @@ static struct action Actions[128]; static int nactions;
 static struct area *A; static int area_fd; static const char *root, *engine;
 static struct svc { char name[32], class[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started, pid, oneshot, disabled, stopping, critical; time_t restart_at; char groups[128]; } S[64]; static int ns;
 static char imported[32][256]; static int nimported, rc_depth;
+static char fired_events[32][64]; static int nfired_events;
 static void queue_property(const char *key, const char *value);
 static void class_start(const char *name) {
     for (int i = 0; i < ns; i++)
@@ -175,14 +176,35 @@ static void stop(const char *name) {
         return;
     }
 }
+static int event_seen(const char *name) {
+    for (int i = 0; i < nfired_events; i++) if (!strcmp(fired_events[i], name)) return 1;
+    return 0;
+}
+static int trigger_matches(const char *expr) {
+    char copy[256]; snprintf(copy, sizeof copy, "%s", expr);
+    char *save = 0;
+    for (char *part = strtok_r(copy, "&", &save); part; part = strtok_r(0, "&", &save)) {
+        while (*part == ' ') part++;
+        char *end = part + strlen(part); while (end > part && end[-1] == ' ') *--end = 0;
+        if (!*part) continue;
+        if (!strncmp(part, "property:", 9)) {
+            char *eq = strchr(part + 9, '='); if (!eq) return 0;
+            *eq++ = 0;
+            struct info *p = (void *)((char *)A + 1024); int match = 0;
+            for (uint32_t i = 0; i < A->count; i++)
+                if (!strcmp(p[i].name, part + 9) && !strcmp(p[i].value, eq)) { match = 1; break; }
+            if (!match) return 0;
+        } else if (!event_seen(part)) return 0;
+    }
+    return 1;
+}
 static void queue_event(const char *name) {
-    for (int i = 0; i < nactions; i++)
-        if (strncmp(Actions[i].trigger, "property:", 9) && !strcmp(Actions[i].trigger, name)) Actions[i].queued = 1;
+    if (!event_seen(name) && nfired_events < 32) snprintf(fired_events[nfired_events++], 64, "%s", name);
+    for (int i = 0; i < nactions; i++) if (trigger_matches(Actions[i].trigger)) Actions[i].queued = 1;
 }
 static void queue_property(const char *key, const char *value) {
-    char trigger[256]; snprintf(trigger, sizeof trigger, "property:%s=%s", key, value);
-    for (int i = 0; i < nactions; i++)
-        if (!strcmp(Actions[i].trigger, trigger)) Actions[i].queued = 1;
+    (void)key; (void)value;
+    for (int i = 0; i < nactions; i++) if (trigger_matches(Actions[i].trigger)) Actions[i].queued = 1;
 }
 static void run_actions(void) {
     for (int i = 0; i < nactions; i++) {
