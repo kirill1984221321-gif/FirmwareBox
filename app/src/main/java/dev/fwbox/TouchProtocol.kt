@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /** Linux 32-bit input_event records used by the Android 2.3 guest. */
-internal object TouchProtocol {
+object TouchProtocol {
     data class Point(val x: Int, val y: Int, val id: Int = 0)
 
     fun mapPoint(
