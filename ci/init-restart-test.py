@@ -18,6 +18,28 @@ def wait_for(path, proc, timeout=4):
         time.sleep(0.01)
     raise AssertionError(f"init did not create {path}")
 
+def property_value(path, key):
+    try:
+        data = open(path, "rb").read()
+        count = struct.unpack_from("<I", data, 0)[0]
+        for i in range(min(count, 247)):
+            name, serial, value = struct.unpack_from("<32sI92s", data, 1024 + i * 128)
+            if name.split(b"\\0", 1)[0].decode() == key:
+                return value.split(b"\\0", 1)[0].decode()
+    except (OSError, ValueError, struct.error):
+        pass
+    return None
+
+def wait_property(path, key, wanted, proc, timeout=3):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if proc.poll() is not None:
+            raise AssertionError(f"init exited while waiting for {key}={wanted}")
+        if property_value(path, key) == wanted:
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"property {key} did not become {wanted}; got {property_value(path, key)}")
+
 def group_members(pgid):
     members = []
     for item in os.listdir("/proc"):
@@ -46,8 +68,10 @@ def main():
             root = os.path.join(td, f"guest-{i}")
             os.makedirs(os.path.join(root, "system", "bin"), exist_ok=True)
             os.makedirs(os.path.join(root, "system", "lib"), exist_ok=True)
-            for name in ("default.prop", "init.rc", "init.goldfish.rc"):
+            for name in ("default.prop", "init.goldfish.rc"):
                 open(os.path.join(root, name), "w").close()
+            with open(os.path.join(root, "init.rc"), "w") as rc:
+                rc.write("on boot\\n    setprop sys.fwbox.boot_action 1\\non property:sys.fwbox.boot_action=1\\n    setprop sys.fwbox.property_action fired\\n")
             os.makedirs(os.path.join(root, "system"), exist_ok=True)
             open(os.path.join(root, "system", "build.prop"), "w").close()
             env = os.environ.copy()
@@ -64,8 +88,12 @@ def main():
             try:
                 input_path = os.path.join(root, "dev", "socket", "input")
                 prop_path = os.path.join(root, "dev", "socket", "property_service")
+                area_path = os.path.join(root, "dev", "__properties__")
                 wait_for(input_path, proc)
                 wait_for(prop_path, proc)
+                wait_property(area_path, "sys.fwbox.boot_action", "1", proc)
+                wait_property(area_path, "sys.fwbox.property_action", "fired", proc)
+                wait_property(area_path, "init.svc.test-service", "running", proc)
 
                 # Connect before writing: init forwards app input records to this socket.
                 guest_input = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -81,8 +109,15 @@ def main():
                 prop = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 prop.settimeout(2)
                 prop.connect(prop_path)
-                prop.sendall(struct.pack("<I32s92s", 1, b"sys.test.restart", b"cycle"))
+                prop.sendall(struct.pack("<I32s92s", 1, b"ctl.stop", b"test-service"))
                 prop.close()
+                wait_property(area_path, "init.svc.test-service", "stopped", proc)
+                prop = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                prop.settimeout(2)
+                prop.connect(prop_path)
+                prop.sendall(struct.pack("<I32s92s", 1, b"ctl.start", b"test-service"))
+                prop.close()
+                wait_property(area_path, "init.svc.test-service", "running", proc)
 
                 # Closing the app-to-init stream is the real Stop path: init kills
                 # its process group, including the fake long-running guest service.
