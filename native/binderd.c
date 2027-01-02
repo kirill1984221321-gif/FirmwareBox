@@ -404,6 +404,7 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         if (state > 2) { drop(c); break; }
         int was_looper = c->looper;
         c->looper = state != 2;
+        if (getenv("BINDERD_TRACE")) fprintf(stderr, "looper pid=%d state=%u conn=%ld looper=%d waiting=%d\\n", c->pid, state, (long)(c - C), c->looper, c->waiting);
         if (state == 2) c->spawn_pending = 0;
         else if (!was_looper) {
             if (c->spawn_pending) c->spawn_pending = 0;
@@ -431,8 +432,14 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         }
         break;
     }
-    case SB_WAIT: c->waiting = 1; break;
-    case SB_UNWAIT: c->waiting = 0; break;
+    case SB_WAIT:
+        c->waiting = 1;
+        if (getenv("BINDERD_TRACE")) fprintf(stderr, "wait pid=%d conn=%ld looper=%d awaiting=%d depth=%d\\n", c->pid, (long)(c - C), c->looper, c->awaiting, c->depth);
+        break;
+    case SB_UNWAIT:
+        c->waiting = 0;
+        if (getenv("BINDERD_TRACE")) fprintf(stderr, "unwait pid=%d conn=%ld\\n", c->pid, (long)(c - C));
+        break;
     case SB_DEATH: {
         struct sb_death *d = (void *)b; int n = node_of(c->pid, d->handle);
         if (d->op > 1 || n < 0) { drop(c); break; }
