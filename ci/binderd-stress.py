@@ -16,7 +16,7 @@ SB_HELLO, SB_SET_CTX_MGR, SB_TRANSACT, SB_REPLY = 1, 2, 4, 5
 SB_REF_DONE, SB_LOOPER, SB_DEATH, SB_DEAD_DONE = 7, 8, 9, 10
 SB_WAIT, SB_BYE, SB_ASYNC_DONE, SB_NODE_FREE = 11, 13, 14, 15
 SB_R_OK, SB_R_TRANSACTION, SB_R_REPLY = 64, 66, 67
-SB_R_COMPLETE, SB_R_REF, SB_R_DEAD_BINDER, SB_R_ACK = 68, 71, 73, 75
+SB_R_COMPLETE, SB_R_REF, SB_R_DEAD_BINDER, SB_R_CLEAR_DEATH_DONE, SB_R_ACK = 68, 71, 73, 74, 75
 TF_ONE_WAY, TF_ACCEPT_FDS = 1, 16
 BINDER, HANDLE, FD = 0x73622A85, 0x73682A85, 0x66642A85
 HEADER = struct.Struct("<IHHII")
@@ -174,7 +174,7 @@ def main():
                 cookie = death_cookie + i
                 frame(a, SB_DEATH, struct.pack("<IIQ", 0, handle, cookie))
                 frame(a, SB_DEATH, struct.pack("<IIQ", 1, handle, cookie))
-                cleared, fds = expect(a, 74)  # SB_R_CLEAR_DEATH_DONE
+                cleared, fds = expect(a, SB_R_CLEAR_DEATH_DONE)
                 assert not fds and struct.unpack("<Q", cleared)[0] == cookie
             frame(a, SB_DEATH, struct.pack("<IIQ", 0, handle, death_cookie))
 
