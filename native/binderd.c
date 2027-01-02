@@ -161,7 +161,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
         struct flat_binder_object *f = (void *)(data + o);
         int weak = f->type == BINDER_TYPE_WEAK_BINDER || f->type == BINDER_TYPE_WEAK_HANDLE, n;
         if (f->type == BINDER_TYPE_BINDER || f->type == BINDER_TYPE_WEAK_BINDER) {
-            for (n = 1; n < nn; n++) if (N[n].pid == c->pid && N[n].ptr && N[n].ptr == f->binder) break;
+            for (n = 1; n < nn; n++) if (N[n].pid == c->pid && N[n].ptr == f->binder && N[n].cookie == f->cookie) break;
             if (n == nn) {
                 if (nn == NN) goto dead;
                 N[nn++] = (struct node){ .pid = c->pid, .ptr = f->binder, .cookie = f->cookie };
