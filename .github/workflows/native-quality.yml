@@ -37,7 +37,7 @@ jobs:
             native/init.c -o out/init-asan
       - name: Binder protocol stress test
         env:
-          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: python3 ci/binderd-stress.py out/binderd-asan
       - name: Repeated init Boot Stop and input forwarding
