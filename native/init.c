@@ -79,45 +79,92 @@ static void props(const char *rel) {
     while (f && fgets(l, sizeof l, f)) { l[strcspn(l, "\r\n")] = 0; char *e = strchr(l, '='); if (l[0] != '#' && e) { *e = 0; setprop(l, e + 1); } }
     if (f) fclose(f);
 }
+static int split_words(char *line, char **words, int max) {
+    char *r = line, *w = line; int n = 0;
+    while (*r) {
+        while (*r && isspace((unsigned char)*r)) r++;
+        if (!*r || *r == '#') break;
+        if (n == max) break;
+        words[n++] = w;
+        int quote = 0, escaped = 0;
+        while (*r) {
+            char c = *r++;
+            if (escaped) { *w++ = c; escaped = 0; continue; }
+            if (c == '\\' && quote != '\'') { escaped = 1; continue; }
+            if (quote) { if (c == quote) quote = 0; else *w++ = c; continue; }
+            if (c == '\'' || c == '"') { quote = c; continue; }
+            if (c == '#') { r--; break; }
+            if (isspace((unsigned char)c)) break;
+            *w++ = c;
+        }
+        if (escaped) *w++ = '\\';
+        if (quote) fprintf(stderr, "init: unterminated quote in rc line\\n");
+        *w++ = 0;
+        if (*r == '#') break;
+    }
+    return n;
+}
 static void rc(const char *rel) {
     if (rc_depth >= 8 || nimported >= 32) { fprintf(stderr, "init: import depth/limit exceeded: %s\\n", rel); return; }
     for (int i = 0; i < nimported; i++) if (!strcmp(imported[i], rel)) return;
     snprintf(imported[nimported++], sizeof imported[0], "%s", rel);
     rc_depth++;
-    FILE *f = guest_file(rel); char l[1024]; struct svc *s = 0; struct action *a = 0;
+    FILE *f = guest_file(rel); char line[1024]; struct svc *svc = 0; struct action *action = 0;
     if (!f) { rc_depth--; return; }
-    while (f && fgets(l, sizeof l, f)) {
-        char *w[24]; int n = 0; char *save = NULL;
-        for (char *t = strtok_r(l, " \t\r\n", &save); t && n < 23; t = strtok_r(NULL, " \t\r\n", &save)) w[n++] = t;
-        if (!n || w[0][0] == '#') continue;
-        if (!strcmp(w[0], "import") && n > 1) { rc(w[1][0] == '/' ? w[1] + 1 : w[1]); s = 0; a = 0; continue; }
+    while (fgets(line, sizeof line, f)) {
+        char raw[sizeof line]; memcpy(raw, line, sizeof raw);
+        char *w[32]; int n = split_words(line, w, 31);
+        if (!n) continue;
+        if (!strcmp(w[0], "import") && n == 2) {
+            const char *path = w[1][0] == '/' ? w[1] + 1 : w[1];
+            rc(path); svc = 0; action = 0; continue;
+        }
         if (!strcmp(w[0], "on") && n > 1) {
-            s = 0;
-            if (nactions < 128) { a = &Actions[nactions++]; memset(a, 0, sizeof *a); snprintf(a->trigger, sizeof a->trigger, "%s", w[1]); }
-            else a = 0;
-        } else if (!strcmp(w[0], "service") && n > 2 && ns < 64) {
-            s = &S[ns++]; a = 0; memset(s, 0, sizeof *s); s->uid = s->gid = 0;
-            snprintf(s->name, sizeof s->name, "%s", w[1]); snprintf(s->class, sizeof s->class, "default");
-            for (int i = 2; i < n && s->argc < 23; i++) s->argv[s->argc++] = strdup(w[i]);
-        } else if (s && !strcmp(w[0], "user") && n > 1) s->uid = aid(w[1]);
-        else if (s && !strcmp(w[0], "group") && n > 1) { s->gid = aid(w[1]);
-            for (int i = 2; i < n; i++) if (strlen(s->groups) < sizeof s->groups - 16)
-                sprintf(s->groups + strlen(s->groups), "%s%d", i > 2 ? "," : "", aid(w[i])); }
-        else if (s && !strcmp(w[0], "socket") && n > 1 && s->nsock < 4) s->sock[s->nsock++] = strdup(w[1]);
-        else if (s && !strcmp(w[0], "setenv") && n > 2 && s->nenv < 8) {
-            char *entry = NULL;
-            if (asprintf(&entry, "%s=%s", w[1], w[2]) >= 0) s->env[s->nenv++] = entry;
-            else fprintf(stderr, "init: out of memory parsing setenv for %s\n", s->name);
-        } else if (s && !strcmp(w[0], "oneshot")) s->oneshot = 1;
-        else if (s && !strcmp(w[0], "disabled")) s->disabled = 1;
-        else if (a && a->ncmd < 32) {
-            int ci = a->ncmd, argc = 0;
-            for (int i = 0; i < n && argc < 24; i++) a->argv[ci][argc++] = strdup(w[i]);
-            a->argc[ci] = argc; a->ncmd++;
+            svc = 0;
+            if (nactions < 128) {
+                action = &Actions[nactions++]; memset(action, 0, sizeof *action);
+                char *trigger = raw + 2; while (*trigger && isspace((unsigned char)*trigger)) trigger++;
+                trigger[strcspn(trigger, "\\r\\n")] = 0;
+                snprintf(action->trigger, sizeof action->trigger, "%s", trigger);
+            } else action = 0;
+            continue;
+        }
+        if (!strcmp(w[0], "service") && n > 2) {
+            svc = 0; action = 0;
+            if (ns == 64) { fprintf(stderr, "init: service table full at %s\\n", w[1]); continue; }
+            svc = &S[ns++]; memset(svc, 0, sizeof *svc); svc->uid = svc->gid = 0;
+            snprintf(svc->name, sizeof svc->name, "%s", w[1]);
+            snprintf(svc->class, sizeof svc->class, "default");
+            for (int i = 2; i < n && svc->argc < 23; i++) svc->argv[svc->argc++] = strdup(w[i]);
+            continue;
+        }
+        if (svc) {
+            if (!strcmp(w[0], "user") && n > 1) svc->uid = aid(w[1]);
+            else if (!strcmp(w[0], "group") && n > 1) {
+                svc->gid = aid(w[1]);
+                for (int i = 2; i < n && strlen(svc->groups) < sizeof svc->groups - 16; i++)
+                    snprintf(svc->groups + strlen(svc->groups), sizeof svc->groups - strlen(svc->groups), "%s%d", i > 2 ? "," : "", aid(w[i]));
+            } else if (!strcmp(w[0], "socket") && n > 1 && svc->nsock < 4) svc->sock[svc->nsock++] = strdup(w[1]);
+            else if (!strcmp(w[0], "setenv") && n > 2 && svc->nenv < 8) {
+                char *entry = 0; if (asprintf(&entry, "%s=%s", w[1], w[2]) >= 0) svc->env[svc->nenv++] = entry;
+            } else if (!strcmp(w[0], "class") && n > 1) snprintf(svc->class, sizeof svc->class, "%s", w[1]);
+            else if (!strcmp(w[0], "oneshot")) svc->oneshot = 1;
+            else if (!strcmp(w[0], "disabled")) svc->disabled = 1;
+            else if (!strcmp(w[0], "critical")) svc->critical = 1;
+            else if (!strcmp(w[0], "seclabel") || !strcmp(w[0], "capabilities") ||
+                     !strcmp(w[0], "priority") || !strcmp(w[0], "ioprio") ||
+                     !strcmp(w[0], "oom_score_adjust")) {
+                fprintf(stderr, "init: service option %s parsed but host credential enforcement is virtualized\\n", w[0]);
+            } else fprintf(stderr, "init: unknown service option %s for %s\\n", w[0], svc->name);
+            continue;
+        }
+        if (action && action->ncmd < 32) {
+            int ci = action->ncmd, argc = 0;
+            for (int i = 0; i < n && argc < 24; i++) action->argv[ci][argc++] = strdup(w[i]);
+            action->argc[ci] = argc; action->ncmd++;
         }
     }
-    if (f) fclose(f);
-    rc_depth--;
+    fclose(f); rc_depth--;
 }
 static int listen_at(const char *name) {
     struct sockaddr_un a = { .sun_family = AF_UNIX }; snprintf(a.sun_path, sizeof a.sun_path, "%s/dev/socket/%s", root, name); unlink(a.sun_path);
