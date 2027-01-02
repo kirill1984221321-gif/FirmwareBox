@@ -75,6 +75,7 @@ static void queue(int type, int pid, const void *body, int len) {
 }
 static void tell_owner(int n, int op) {
     struct sb_ptr_cookie r = { .op = op, .ptr = N[n].ptr, .cookie = N[n].cookie };
+    if (getenv("BINDERD_TRACE")) fprintf(stderr, "tell_owner node=%d pid=%d op=%d ptr=%llx cookie=%llx\\n", n, N[n].pid, op, (unsigned long long)r.ptr, (unsigned long long)r.cookie);
     queue(SB_R_REF, N[n].pid, &r, sizeof r);
 }
 /* drop what the owner holds once no other process references the node */
@@ -110,6 +111,7 @@ static void ref_buffer(int pid, uint32_t h, int strong, int delta) {
     int *total = strong ? &N[l->node].buf_s : &N[l->node].buf_w;
     *local += delta;
     *total += delta;
+    if (getenv("BINDERD_TRACE")) fprintf(stderr, "buffer_ref pid=%d handle=%u node=%d strong=%d delta=%d local=%d total=%d\\n", pid, h, l->node, strong, delta, *local, *total);
     if (delta < 0) settle(l->node);
 }
 /* A Binder object translated back to its owning process must stay alive
@@ -174,6 +176,11 @@ static void flush(void) {
         if (!(call && m->oneway && N[m->node].busy))
             /* like the driver: process work goes only to an idle looper, never to a thread awaiting a reply */
             for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == m->pid && C[i].waiting && C[i].looper && !C[i].awaiting && !C[i].depth) { t = &C[i]; break; }
+        if (!t && getenv("BINDERD_TRACE")) {
+            fprintf(stderr, "flush pending pid=%d type=%d call=%d\\n", m->pid, m->type, call);
+            for (int i = 0; i < NC; i++) if (C[i].fd >= 0 && C[i].pid == m->pid)
+                fprintf(stderr, "  conn=%d wait=%d looper=%d awaiting=%d depth=%d\\n", i, C[i].waiting, C[i].looper, C[i].awaiting, C[i].depth);
+        }
         if (!t) {
             if (call) request_looper(m->pid);
             p = &m->next; continue;
