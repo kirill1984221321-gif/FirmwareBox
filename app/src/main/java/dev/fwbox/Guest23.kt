@@ -172,13 +172,20 @@ object Guest23 {
 
     private val sender = java.util.concurrent.Executors.newSingleThreadExecutor()
 
-    /** One finger as struct input_event records of a 32-bit guest (16 bytes each). */
+    /** One-finger protocol-A multitouch. Android 2.3 consumes MT axes, not BTN_TOUCH/ABS_X. */
     fun touch(x: Int, y: Int, down: Boolean) {
-        val b = java.nio.ByteBuffer.allocate(16 * 9).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        fun ev(type: Int, code: Int, value: Int) { b.putInt(0).putInt(0).putShort(type.toShort()).putShort(code.toShort()).putInt(value) }
-        ev(3, 0, x.coerceIn(0, 479)); ev(3, 1, y.coerceIn(0, 799)); ev(1, 0x14a, if (down) 1 else 0)
-        ev(3, 0x30, if (down) 8 else 0); ev(3, 0x35, x.coerceIn(0, 479)); ev(3, 0x36, y.coerceIn(0, 799))
-        ev(0, 2, 0); ev(0, 0, 0)
+        val b = java.nio.ByteBuffer.allocate(if (down) 5 * 16 else 16)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        fun ev(type: Int, code: Int, value: Int) {
+            b.putInt(0).putInt(0).putShort(type.toShort()).putShort(code.toShort()).putInt(value)
+        }
+        if (down) {
+            ev(3, 0x30, 8) // ABS_MT_TOUCH_MAJOR
+            ev(3, 0x35, x.coerceIn(0, 479)) // ABS_MT_POSITION_X
+            ev(3, 0x36, y.coerceIn(0, 799)) // ABS_MT_POSITION_Y
+            ev(0, 2, 0) // SYN_MT_REPORT: end this contact
+        }
+        ev(0, 0, 0) // SYN_REPORT; an empty frame releases the contact
         val bytes = b.array().copyOf(b.position())
         sender.execute {
             val stream = synchronized(lifecycleLock) { input }
