@@ -121,9 +121,8 @@ def main():
         log = open(os.path.join(td, "binderd.log"), "wb")
         env = os.environ.copy()
         env["BINDERD_RELEASE"] = "1"
-        env["BINDERD_TRACE"] = "1"
         proc = subprocess.Popen([daemon, path], stdout=log, stderr=subprocess.STDOUT, env=env)
-        a = b = None
+        a = b = b_looper = None
         try:
             deadline = time.monotonic() + 5
             while not os.path.exists(path) and time.monotonic() < deadline:
@@ -160,8 +159,12 @@ def main():
             b = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             b.connect(path)
             hello(b, 41002)
-            frame(b, SB_LOOPER, struct.pack("<I", 1))
-            frame(b, SB_WAIT)
+            # Keep the transaction connection separate from the owner's idle looper.
+            b_looper = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            b_looper.connect(path)
+            hello(b_looper, 41002)
+            frame(b_looper, SB_LOOPER, struct.pack("<I", 1))
+            frame(b_looper, SB_WAIT)
 
             # Send an FD and a local Binder object in one parcel. The receiver must
             # get a valid descriptor and a translated handle for the nested call.
@@ -202,7 +205,7 @@ def main():
             frame(a, SB_REF, struct.pack("<II", 4, handle))
             owner_ops = []
             for _ in range(2):
-                owner_ref, owner_fds = expect(b, SB_R_REF)
+                owner_ref, owner_fds = expect(b_looper, SB_R_REF)
                 assert not owner_fds
                 owner_ops.append(PC.unpack(owner_ref)[0])
             assert sorted(owner_ops) == [2, 3], f"buffer pin did not release owner refs: {owner_ops}"
