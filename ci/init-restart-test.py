@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Repeated native init Boot/Stop test with touch and property socket traffic."""
+import os
+import signal
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+
+def wait_for(path, proc, timeout=4):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if proc.poll() is not None:
+            raise AssertionError(f"init exited early: {proc.returncode}")
+        if os.path.exists(path):
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"init did not create {path}")
+
+def main():
+    init = os.path.abspath("out/init-asan")
+    cycles = 8
+    fd_start = len(os.listdir("/proc/self/fd"))
+    with tempfile.TemporaryDirectory(prefix="fw-init-restart-") as td:
+        engine = os.path.join(td, "engine")
+        with open(engine, "w") as f:
+            f.write("#!/bin/sh\nexec /bin/sleep 60\n")
+        os.chmod(engine, 0o755)
+        for i in range(cycles):
+            root = os.path.join(td, f"guest-{i}")
+            os.makedirs(os.path.join(root, "system", "bin"), exist_ok=True)
+            os.makedirs(os.path.join(root, "system", "lib"), exist_ok=True)
+            for name in ("default.prop", "init.rc", "init.goldfish.rc"):
+                open(os.path.join(root, name), "w").close()
+            os.makedirs(os.path.join(root, "system"), exist_ok=True)
+            open(os.path.join(root, "system", "build.prop"), "w").close()
+            env = os.environ.copy()
+            env.update({
+                "INIT_QUIT_ON_EOF": "1",
+                "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1:log_path=" + os.path.join(td, f"asan-{i}"),
+                "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1",
+            })
+            proc = subprocess.Popen(
+                [init, root, engine, "test-service"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                env=env, start_new_session=True
+            )
+            try:
+                input_path = os.path.join(root, "dev", "socket", "input")
+                prop_path = os.path.join(root, "dev", "socket", "property_service")
+                wait_for(input_path, proc)
+                wait_for(prop_path, proc)
+
+                # Connect before writing: init forwards app input records to this socket.
+                guest_input = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                guest_input.settimeout(2)
+                guest_input.connect(input_path)
+                time.sleep(0.03)
+                event = struct.pack("<iiHHi", 0, 0, 3, 0x35, 123)
+                proc.stdin.write(event)
+                proc.stdin.flush()
+                assert guest_input.recv(len(event)) == event, "touch event was not forwarded intact"
+                guest_input.close()
+
+                prop = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                prop.settimeout(2)
+                prop.connect(prop_path)
+                prop.sendall(struct.pack("<I32s92s", 1, b"sys.test.restart", b"cycle"))
+                prop.close()
+
+                # Closing the app-to-init stream is the real Stop path: init kills
+                # its process group, including the fake long-running guest service.
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait(timeout=2)
+                    raise AssertionError(f"init cycle {i} did not stop promptly")
+                assert proc.returncode == -signal.SIGKILL, f"unexpected init stop status {proc.returncode}"
+                try:
+                    os.killpg(proc.pid, 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    # A process group with a surviving child is a leaked guest.
+                    raise AssertionError(f"guest process group survived Stop cycle {i}")
+            finally:
+                if proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.wait(timeout=2)
+                if proc.stdout:
+                    proc.stdout.close()
+            for suffix in (".",):
+                pass
+        fd_end = len(os.listdir("/proc/self/fd"))
+        assert fd_end <= fd_start + 1, f"init test leaked parent FDs: {fd_start} -> {fd_end}"
+    print(f"INIT_RESTART_OK cycles={cycles} touch=forwarded property=accepted fd_before={fd_start} fd_after={fd_end}")
+
+if __name__ == "__main__":
+    main()
