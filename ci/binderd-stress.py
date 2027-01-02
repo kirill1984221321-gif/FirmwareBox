@@ -205,6 +205,7 @@ def main():
             frame(c, SB_TRANSACT, transaction(0, 150, 0))
             drain_ack(c)
             expect(a, SB_R_SPAWN)
+            frame(a, SB_UNWAIT)
 
             a2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             a2.connect(path)
