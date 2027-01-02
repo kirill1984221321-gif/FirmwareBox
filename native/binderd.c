@@ -12,23 +12,40 @@
 #include "binder_proto.h"
 #define NC 1024
 #define NN 8192
-struct msg { struct msg *next; int type, pid, node, oneway, len, nfds, fds[16]; struct conn *from; char b[]; };
-static struct conn { int fd, pid, uid, waiting, looper, awaiting, async_node, depth, have, nfds, fds[64]; char *buf; int cap; struct conn *in[32]; int in_node[32]; } C[NC];
+struct msg { struct msg *next; int type, pid, node, oneway, len, nfds, fds[SB_MAXFDS]; struct conn *from; char b[]; };
+static struct conn { int fd, pid, uid, waiting, looper, awaiting, async_node, depth, have, nfds, fds[SB_MAXFDS]; int cap; uint32_t out_seq; char *buf; struct conn *in[32]; int in_node[32]; } C[NC];
 static struct node { int pid; uint64_t ptr, cookie; int strong, weak, held_s, held_w, busy, pend_s, pend_w, calls; } N[NN]; static int nn = 1;   /* node 0 = context manager */
 static struct link { struct link *next; int pid, node; uint64_t cookie; int s, w; } *H[NN], *D;
 static struct msg *Q;   /* work for any looper of a process */
 
-static void put(struct conn *c, int type, const void *body, int len, const int *fds, int nfds) {
-    struct sb_hdr h = { .len = sizeof h + len, .type = type, .nfds = nfds, .flags = SB_F_MAGIC };
-    char ctl[CMSG_SPACE(16 * sizeof(int))] = {0};
-    struct iovec v[2] = { { &h, sizeof h }, { (void *)body, len } };
-    struct msghdr m = { .msg_iov = v, .msg_iovlen = 2 };
+static int send_all(int fd, const void *data, size_t len) {
+    const char *p = data;
+    while (len) { ssize_t n = send(fd, p, len, MSG_NOSIGNAL); if (n < 0 && errno == EINTR) continue; if (n <= 0) return -1; p += n; len -= (size_t)n; }
+    return 0;
+}
+static int has_work(int pid) { for (struct msg *m = Q; m; m = m->next) if (m->pid == pid) return 1; return 0; }
+/* SOCK_STREAM permits short writes; pass SCM_RIGHTS once, with the first byte. */
+static int put(struct conn *c, int type, const void *body, int len, const int *fds, int nfds) {
+    if (!c || c->fd < 0 || len < 0 || nfds < 0 || nfds > SB_MAXFDS) { errno = EINVAL; return -1; }
+    struct sb_hdr h = { .len = (uint32_t)(sizeof h + len), .type = (uint16_t)type, .nfds = (uint16_t)nfds,
+        .tid = ++c->out_seq, .flags = SB_F_MAGIC | (has_work(c->pid) ? SB_F_MORE : 0) };
     if (nfds) {
-        m.msg_control = ctl; m.msg_controllen = CMSG_SPACE(nfds * sizeof(int));
+        char ctl[CMSG_SPACE(SB_MAXFDS * sizeof(int))] = {0};
+        struct iovec v[2] = { { &h, sizeof h }, { (void *)body, (size_t)len } };
+        struct msghdr m = { .msg_iov = v, .msg_iovlen = len ? 2 : 1, .msg_control = ctl,
+            .msg_controllen = CMSG_SPACE((size_t)nfds * sizeof(int)) };
         struct cmsghdr *k = CMSG_FIRSTHDR(&m); k->cmsg_level = SOL_SOCKET; k->cmsg_type = SCM_RIGHTS;
-        k->cmsg_len = CMSG_LEN(nfds * sizeof(int)); memcpy(CMSG_DATA(k), fds, nfds * sizeof(int));
+        k->cmsg_len = CMSG_LEN((size_t)nfds * sizeof(int)); memcpy(CMSG_DATA(k), fds, (size_t)nfds * sizeof(int));
+        ssize_t n; do { n = sendmsg(c->fd, &m, MSG_NOSIGNAL); } while (n < 0 && errno == EINTR);
+        if (n <= 0) return -1;
+        size_t sent = (size_t)n;
+        if (sent < sizeof h && send_all(c->fd, (const char *)&h + sent, sizeof h - sent) < 0) return -1;
+        if (sent > sizeof h) { size_t off = sent - sizeof h; if (off < (size_t)len && send_all(c->fd, (const char *)body + off, (size_t)len - off) < 0) return -1; }
+        else if (len && send_all(c->fd, body, (size_t)len) < 0) return -1;
+        return 0;
     }
-    if (c && c->fd >= 0) sendmsg(c->fd, &m, MSG_NOSIGNAL);
+    if (send_all(c->fd, &h, sizeof h) < 0) return -1;
+    return len ? send_all(c->fd, body, (size_t)len) : 0;
 }
 /* handle of a node inside process pid; handle 0 is the context manager */
 static uint32_t handle_for(int pid, int node) {
@@ -74,9 +91,8 @@ static void ref(int pid, uint32_t h, int strong, int delta) {
     if (delta < 0) settle(l->node);
 }
 static void deliver(struct conn *t, struct msg *m) {
-    put(t, m->type, m->b, m->len, m->fds, m->nfds);
-    for (int i = 0; i < m->nfds; i++) close(m->fds[i]);
-    free(m);
+    if (put(t, m->type, m->b, m->len, m->fds, m->nfds) < 0 && t && t->fd >= 0) shutdown(t->fd, SHUT_RDWR);
+    for (int i = 0; i < m->nfds; i++) close(m->fds[i]); free(m);
 }
 static void flush(void) {
     for (struct msg **p = &Q; *p;) {
@@ -93,7 +109,10 @@ static void flush(void) {
     }
 }
 static void transact(struct conn *c, int reply, char *body, int len, int *fds, int nfds) {
+    if (len < (int)sizeof(struct sb_txn)) goto dead;
     struct sb_txn *x = (void *)body;
+    if (x->data_size > (uint64_t)(len - (int)sizeof *x) || x->offsets_size > (uint64_t)(len - (int)sizeof *x) - x->data_size ||
+        x->data_size + x->offsets_size != (uint64_t)(len - (int)sizeof *x) || (x->offsets_size % sizeof(uint64_t)) != 0) goto dead;
     struct conn *to = 0; int pid = 0;
     if (reply) {
         if (c->depth) { to = c->in[--c->depth]; call_done(c->in_node[c->depth]); }
@@ -111,7 +130,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
     int fdi = 0, target = reply ? 0 : node_of(c->pid, x->handle);
     for (unsigned i = 0; i < x->offsets_size / 8; i++) {
         uint64_t o; memcpy(&o, off + i, 8);
-        if (o + 16 > x->data_size) goto dead;
+        if ((o & 3u) || o > x->data_size || x->data_size - o < sizeof(struct flat_binder_object)) goto dead;
         struct flat_binder_object *f = (void *)(data + o);
         int weak = f->type == BINDER_TYPE_WEAK_BINDER || f->type == BINDER_TYPE_WEAK_HANDLE, n;
         if (f->type == BINDER_TYPE_BINDER || f->type == BINDER_TYPE_WEAK_BINDER) {
@@ -132,8 +151,8 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
         } else if (f->type == BINDER_TYPE_HANDLE || f->type == BINDER_TYPE_WEAK_HANDLE) {
             if ((n = node_of(c->pid, f->handle)) < 0) goto dead;
         } else {
-            /* the receiver expects an index into the descriptors sent beside the data */
-            if (f->type == BINDER_TYPE_FD) f->handle = fdi++;
+            /* The receiver expects a dense SCM_RIGHTS index, never a guessed fd. */
+            if (f->type == BINDER_TYPE_FD) { if (fdi >= nfds) goto dead; f->handle = (uint32_t)fdi++; }
             continue;
         }
         if (N[n].pid == pid) { f->type = weak ? BINDER_TYPE_WEAK_BINDER : BINDER_TYPE_BINDER; f->binder = N[n].ptr; f->cookie = N[n].cookie; }
@@ -165,6 +184,7 @@ done:
 static void drop(struct conn *c) {
     int pid = c->pid;
     close(c->fd); c->fd = -1; free(c->buf); c->buf = 0;
+    for (int i = 0; i < c->nfds; i++) close(c->fds[i]); c->nfds = 0;
     for (int i = 0; i < c->depth; i++) if (c->in[i]) { if (c->in[i]->awaiting) c->in[i]->awaiting--; put(c->in[i], SB_R_DEAD_REPLY, 0, 0, 0, 0); }
     for (int i = 0; i < NC; i++) for (int k = 0; k < C[i].depth; k++) if (C[i].in[k] == c) C[i].in[k] = 0;
     for (struct msg *m = Q; m; m = m->next) if (m->from == c) m->from = 0;
@@ -192,8 +212,8 @@ static int service_uid(int pid, int uid) {
     return uid;
 }
 static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
-    int fds[16], nf = h->nfds < 16 ? h->nfds : 16;
-    if (nf > c->nfds) nf = c->nfds;
+    if (h->nfds > SB_MAXFDS || h->nfds > c->nfds) { fprintf(stderr, "binderd: fd count mismatch pid=%d header=%u received=%d\n", c->pid, h->nfds, c->nfds); drop(c); return; }
+    int fds[SB_MAXFDS], nf = h->nfds;
     memcpy(fds, c->fds, nf * sizeof(int)); memmove(c->fds, c->fds + nf, (c->nfds -= nf) * sizeof(int));
     switch (h->type) {
     case SB_HELLO: c->pid = ((struct sb_hello *)b)->pid; c->uid = service_uid(c->pid, ((struct sb_hello *)b)->uid); put(c, SB_R_OK, 0, 0, 0, 0); break;
@@ -251,7 +271,7 @@ int main(int argc, char **argv) {
         struct pollfd p[NC + 1] = { { ls, POLLIN, 0 } }; int map[NC + 1], n = 1;
         for (int i = 0; i < NC; i++) if (C[i].fd >= 0) { p[n] = (struct pollfd){ C[i].fd, POLLIN, 0 }; map[n++] = i; }
         if (poll(p, n, -1) < 0) continue;
-        if (p[0].revents) for (int i = 0, fd = accept4(ls, 0, 0, SOCK_CLOEXEC); i < NC; i++) if (C[i].fd < 0) { memset(&C[i], 0, sizeof C[i]); C[i].fd = fd; break; }
+        if (p[0].revents & POLLIN) { int fd = accept4(ls, 0, 0, SOCK_CLOEXEC); if (fd >= 0) { int slot = -1; for (int i = 0; i < NC; i++) if (C[i].fd < 0) { slot = i; break; } if (slot >= 0) { memset(&C[slot], 0, sizeof C[slot]); C[slot].fd = fd; } else close(fd); } }
         for (int k = 1; k < n; k++) {
             struct conn *c = &C[map[k]];
             if (!p[k].revents || c->fd != p[k].fd) continue;
@@ -262,7 +282,9 @@ int main(int argc, char **argv) {
             ssize_t r = recvmsg(c->fd, &m, MSG_CMSG_CLOEXEC);
             if (r <= 0) { drop(c); continue; }
             for (struct cmsghdr *q = CMSG_FIRSTHDR(&m); q; q = CMSG_NXTHDR(&m, q))
-                for (unsigned j = 0; j < (q->cmsg_len - CMSG_LEN(0)) / sizeof(int) && c->nfds < 64; j++) c->fds[c->nfds++] = ((int *)CMSG_DATA(q))[j];
+                if (q->cmsg_len < CMSG_LEN(0)) { drop(c); break; }
+            for (unsigned j = 0; j < (q->cmsg_len - CMSG_LEN(0)) / sizeof(int); j++) { int received; memcpy(&received, CMSG_DATA(q) + j * sizeof(int), sizeof received); if (c->nfds >= SB_MAXFDS) { close(received); drop(c); break; } c->fds[c->nfds++] = received; }
+            if (m.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) { fprintf(stderr, "binderd: truncated socket frame pid=%d\n", c->pid); drop(c); continue; }
             c->have += r;
             struct sb_hdr h;
             while (c->fd >= 0 && c->have >= (int)sizeof h) {
