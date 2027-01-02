@@ -121,6 +121,7 @@ def main():
         log = open(os.path.join(td, "binderd.log"), "wb")
         env = os.environ.copy()
         env["BINDERD_RELEASE"] = "1"
+        env["BINDERD_TRACE"] = "1"
         proc = subprocess.Popen([daemon, path], stdout=log, stderr=subprocess.STDOUT, env=env)
         a = b = b_looper = None
         try:
