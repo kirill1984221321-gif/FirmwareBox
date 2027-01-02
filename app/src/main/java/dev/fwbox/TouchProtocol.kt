@@ -5,10 +5,10 @@ import java.nio.ByteOrder
 
 /** Linux 32-bit input_event records used by the Android 2.3 guest. */
 internal object TouchProtocol {
-    data class Point(val x: Int, val y: Int)
+    data class Point(val x: Int, val y: Int, val id: Int = 0)
 
     fun mapPoint(
-        x: Float, y: Float, viewWidth: Int, viewHeight: Int, guestWidth: Int, guestHeight: Int
+        x: Float, y: Float, viewWidth: Int, viewHeight: Int, guestWidth: Int, guestHeight: Int, pointerId: Int = 0
     ): Point {
         require(viewWidth > 0 && viewHeight > 0 && guestWidth > 0 && guestHeight > 0)
         val scale = minOf(viewWidth / guestWidth.toFloat(), viewHeight / guestHeight.toFloat())
@@ -23,12 +23,12 @@ internal object TouchProtocol {
     fun encode(points: List<Point>, width: Int, height: Int): ByteArray {
         require(width > 0 && height > 0)
         require(points.size <= 10) { "Android input supports at most 10 contacts" }
-        val bytes = ByteBuffer.allocate((points.size * 4 + 1) * 16).order(ByteOrder.LITTLE_ENDIAN)
+        val bytes = ByteBuffer.allocate((points.size * 5 + 1) * 16).order(ByteOrder.LITTLE_ENDIAN)
         fun event(type: Int, code: Int, value: Int) {
             bytes.putInt(0).putInt(0).putShort(type.toShort()).putShort(code.toShort()).putInt(value)
         }
         points.forEach { point ->
-            event(3, 0x30, 8) // ABS_MT_TOUCH_MAJOR
+            event(3, 0x39, point.id.coerceIn(0, 31)) // ABS_MT_TRACKING_ID (Android 2.3 protocol A)\n            event(3, 0x30, 8) // ABS_MT_TOUCH_MAJOR
             event(3, 0x35, point.x.coerceIn(0, width - 1))
             event(3, 0x36, point.y.coerceIn(0, height - 1))
             event(0, 2, 0) // SYN_MT_REPORT
