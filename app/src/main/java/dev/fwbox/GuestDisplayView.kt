@@ -70,13 +70,14 @@ internal class GuestDisplayView(context: Context) : SurfaceView(context), Surfac
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!Guest23.booted) return true
-        val points = ArrayList<TouchProtocol.Point>(event.pointerCount)
+        val pointerLimit = minOf(event.pointerCount, 10)
+        val points = ArrayList<TouchProtocol.Point>(pointerLimit)
         when (event.actionMasked) {
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> Unit
             MotionEvent.ACTION_POINTER_UP -> {
-                for (i in 0 until event.pointerCount) if (i != event.actionIndex) points += point(event, i)
+                for (i in 0 until pointerLimit) if (i != event.actionIndex) points += point(event, i)
             }
-            else -> for (i in 0 until event.pointerCount) points += point(event, i)
+            else -> for (i in 0 until pointerLimit) points += point(event, i)
         }
         Guest23.touch(points, 480, 800)
         return true
