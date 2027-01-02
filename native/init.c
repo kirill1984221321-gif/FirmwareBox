@@ -28,6 +28,19 @@ static struct area *A; static int area_fd; static const char *root, *engine;
 static struct svc { char name[32], class[32], *argv[24], *sock[4], *env[8]; int argc, nsock, nenv, uid, gid, started, pid, oneshot, disabled, stopping, critical; time_t restart_at; char groups[128]; } S[64]; static int ns;
 static char imported[32][256]; static int nimported, rc_depth;
 static void queue_property(const char *key, const char *value);
+static void class_start(const char *name) {
+    for (int i = 0; i < ns; i++)
+        if (!strcmp(S[i].class, name) && !S[i].disabled) start(S[i].name);
+}
+static void class_stop(const char *name) {
+    for (int i = 0; i < ns; i++) if (!strcmp(S[i].class, name)) stop(S[i].name);
+}
+static void class_reset(const char *name) {
+    for (int i = 0; i < ns; i++) if (!strcmp(S[i].class, name)) {
+        S[i].restart_at = 0;
+        if (S[i].pid <= 0) { S[i].started = 0; char key[64]; snprintf(key, sizeof key, "init.svc.%s", S[i].name); setprop(key, "stopped"); }
+    }
+}
 static void queue_event(const char *name);
 static void run_actions(void);
 
@@ -182,6 +195,9 @@ static void run_actions(void) {
             if (!strcmp(v[0], "setprop") && n >= 3) setprop(v[1], v[2]);
             else if (!strcmp(v[0], "start") && n >= 2) start(v[1]);
             else if (!strcmp(v[0], "stop") && n >= 2) stop(v[1]);
+            else if (!strcmp(v[0], "class_start") && n >= 2) class_start(v[1]);
+            else if (!strcmp(v[0], "class_stop") && n >= 2) class_stop(v[1]);
+            else if (!strcmp(v[0], "class_reset") && n >= 2) class_reset(v[1]);
             else if (!strcmp(v[0], "trigger") && n >= 2) queue_event(v[1]);
             else if (!strcmp(v[0], "export") && n >= 3) setenv(v[1], v[2], 1);
             else if (!strcmp(v[0], "mkdir") && n >= 2 && v[1][0] == '/') {
