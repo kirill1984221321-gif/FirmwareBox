@@ -18,13 +18,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource as str
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -202,12 +202,10 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 key(removed) { when (tab) {
                     0 -> {
-                        Guest23.screen?.takeIf { Guest23.booted }?.let {
-                            Image(it.asImageBitmap(), null, Modifier.width(288.dp).height(480.dp).background(Color.Black)
-                                .pointerInput(Unit) { awaitPointerEventScope { while (true) {
-                                    val c = awaitPointerEvent().changes.first()
-                                    Guest23.touch((c.position.x * 480 / size.width).toInt(), (c.position.y * 800 / size.height).toInt(), c.pressed)
-                                    c.consume() } } }) }
+                        AndroidView(
+                            factory = { GuestDisplayView(it) },
+                            modifier = Modifier.width(288.dp).height(480.dp).background(Color.Black)
+                        )
                         Button({ if (Guest23.booted) Guest23.stop()
                             else Guest23.boot(filesDir, File(applicationInfo.nativeLibraryDir)) }) {
                             Text(if (Guest23.booted) "Stop Android 2.3" else "Boot Android 2.3") }
