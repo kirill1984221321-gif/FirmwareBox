@@ -16,6 +16,14 @@ for f in (ours/'java/dev/fwbox').glob('*.kt'):
                             Text("Android ROM (AEmulator Plus)") }
                         ''' + a)
     (theirs/'java/dev/fwbox'/f.name).write_text(s)
+# Keep JVM unit tests in the merged Android project so protocol tests run in CI.
+tests_src = pathlib.Path('app/src/test')
+if tests_src.exists():
+    for f in tests_src.rglob('*.kt'):
+        target = pathlib.Path('ae/app/src/test') / f.relative_to(tests_src)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, target)
+
 for d in (ours/'res').glob('values*'):
     f = d/'strings.xml'
     (theirs/'res'/d.name).mkdir(exist_ok=True)
