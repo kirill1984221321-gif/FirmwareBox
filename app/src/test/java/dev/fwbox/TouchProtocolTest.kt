@@ -52,6 +52,19 @@ class TouchProtocolTest {
         assertEquals(Triple(3, 0x36, 479), result[2])
     }
 
+    @Test fun mapsTouchForWideAndTallViewsWithoutStretching() {
+        assertEquals(TouchProtocol.Point(0, 0), TouchProtocol.mapPoint(60f, 0f, 600, 800, 480, 800))
+        assertEquals(TouchProtocol.Point(479, 799), TouchProtocol.mapPoint(540f, 800f, 600, 800, 480, 800))
+        assertEquals(TouchProtocol.Point(240, 400), TouchProtocol.mapPoint(300f, 400f, 600, 800, 480, 800))
+        assertEquals(TouchProtocol.Point(0, 0), TouchProtocol.mapPoint(0f, 133f, 320, 800, 480, 800))
+        assertEquals(TouchProtocol.Point(479, 799), TouchProtocol.mapPoint(320f, 667f, 320, 800, 480, 800))
+    }
+
+    @Test fun rejectsInvalidViewDimensions() {
+        assertTrue(runCatching { TouchProtocol.mapPoint(0f, 0f, 0, 800, 480, 800) }.isFailure)
+        assertTrue(runCatching { TouchProtocol.mapPoint(0f, 0f, 320, 800, 0, 800) }.isFailure)
+    }
+
     @Test fun rejectsInvalidResolutionAndTooManyContacts() {
         assertTrue(runCatching { TouchProtocol.encode(emptyList(), 0, 800) }.isFailure)
         assertTrue(runCatching {
