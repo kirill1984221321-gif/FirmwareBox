@@ -62,6 +62,13 @@ class TouchProtocolTest {
         assertEquals(TouchProtocol.Point(479, 799, 7), TouchProtocol.mapPoint(320f, 667f, 320, 800, 480, 800, 7))
     }
 
+    @Test fun mapsMultipleGuestFramebufferResolutions() {
+        assertEquals(TouchProtocol.Point(160, 240),
+            TouchProtocol.mapPoint(180f, 320f, 360, 640, 320, 480))
+        assertEquals(TouchProtocol.Point(270, 480),
+            TouchProtocol.mapPoint(180f, 320f, 360, 640, 540, 960))
+    }
+
     @Test fun rejectsInvalidViewDimensions() {
         assertTrue(runCatching { TouchProtocol.mapPoint(0f, 0f, 0, 800, 480, 800) }.isFailure)
         assertTrue(runCatching { TouchProtocol.mapPoint(0f, 0f, 320, 800, 0, 800) }.isFailure)
