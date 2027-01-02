@@ -353,8 +353,9 @@ def main():
                     proc.kill()
                     proc.wait()
             log.close()
-            if os.environ.get("BINDERD_TRACE"):
-                print(open(log.name, "rb").read().decode("utf-8", "replace"))
+            print("BINDERD_TRACE_LOG_BEGIN")
+            print(open(log.name, "rb").read().decode("utf-8", "replace"))
+            print("BINDERD_TRACE_LOG_END")
             if proc.returncode not in (0, -signal.SIGTERM):
                 raise AssertionError(f"binderd exited unexpectedly with {proc.returncode}; see {td}/binderd.log")
 
