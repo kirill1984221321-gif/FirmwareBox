@@ -353,7 +353,7 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         return;
     }
     switch (h->type) {
-    case SB_HELLO:
+    case SB_HELLO: {
         uint32_t guest_pid = ((struct sb_hello *)b)->pid;
         if (!guest_pid || guest_pid > INT_MAX) { drop(c); break; }
         c->pid = (int)guest_pid;
@@ -365,6 +365,7 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         }
         c->uid = service_uid(c->pid, ((struct sb_hello *)b)->uid);
         put(c, SB_R_OK, 0, 0, 0, 0); break;
+    }
     case SB_SET_CTX_MGR: N[0] = (struct node){ .pid = c->pid }; put(c, SB_R_OK, 0, 0, 0, 0); fprintf(stderr, "binderd: context manager pid %d\n", c->pid); break;
     case SB_TRANSACT: case SB_REPLY: transact(c, h->type == SB_REPLY, b, len, fds, nf); return;
     case SB_LOOPER: {
