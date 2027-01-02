@@ -91,8 +91,33 @@ static void ref(int pid, uint32_t h, int strong, int delta) {
     if (strong) { l->s += delta; N[l->node].strong += delta; } else { l->w += delta; N[l->node].weak += delta; }
     if (delta < 0) settle(l->node);
 }
+/* A Binder object translated back to its owning process must stay alive
+ * until that process releases the transaction buffer (SB_NODE_FREE). */
+static void hold_returned_nodes(int pid, int type, const void *body, int len) {
+    if ((type != SB_R_TRANSACTION && type != SB_R_REPLY) || len < (int)sizeof(struct sb_txn)) return;
+    const struct sb_txn *x = body;
+    size_t remain = (size_t)len - sizeof *x;
+    if (x->data_size > remain || x->offsets_size > remain - x->data_size ||
+        x->data_size + x->offsets_size != remain || (x->offsets_size % sizeof(uint64_t))) return;
+    const char *data = (const char *)(x + 1);
+    for (uint64_t i = 0; i < x->offsets_size / sizeof(uint64_t); i++) {
+        uint64_t off;
+        memcpy(&off, data + x->data_size + i * sizeof off, sizeof off);
+        if ((off & 3u) || off > x->data_size || x->data_size - off < sizeof(struct flat_binder_object)) continue;
+        struct flat_binder_object obj;
+        memcpy(&obj, data + off, sizeof obj);
+        if (obj.type != BINDER_TYPE_BINDER && obj.type != BINDER_TYPE_WEAK_BINDER) continue;
+        for (int n = 1; n < nn; n++) {
+            if (N[n].pid == pid && N[n].ptr == obj.binder && N[n].cookie == obj.cookie) {
+                if (N[n].calls < 0x3fffffff) N[n].calls++;
+                break;
+            }
+        }
+    }
+}
 static void deliver(struct conn *t, struct msg *m) {
-    if (put(t, m->type, m->b, m->len, m->fds, m->nfds) < 0 && t && t->fd >= 0) shutdown(t->fd, SHUT_RDWR);
+    if (put(t, m->type, m->b, m->len, m->fds, m->nfds) < 0) { if (t && t->fd >= 0) shutdown(t->fd, SHUT_RDWR); }
+    else hold_returned_nodes(t->pid, m->type, m->b, m->len);
     for (int i = 0; i < m->nfds; i++) close(m->fds[i]);
     free(m);
 }
@@ -170,7 +195,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
     if (!(x->flags & TF_ONE_WAY))
         for (struct conn *w = c; w->depth && w->in[w->depth - 1]; w = w->in[w->depth - 1])
             if (w->in[w->depth - 1]->pid == pid) { to = w->in[w->depth - 1]; break; }
-    if (to && to->depth < 32) { to->in_node[to->depth] = target; to->in[to->depth++] = c; put(to, SB_R_TRANSACTION, body, len, fds, nfds); goto done; }
+    if (to && to->depth < 32) { to->in_node[to->depth] = target; to->in[to->depth++] = c; if (put(to, SB_R_TRANSACTION, body, len, fds, nfds) == 0) hold_returned_nodes(pid, SB_R_TRANSACTION, body, len); else shutdown(to->fd, SHUT_RDWR); goto done; }
     struct msg *m = calloc(1, sizeof *m + len), **p = &Q;
     m->type = SB_R_TRANSACTION; m->pid = pid; m->len = len; m->from = c; m->node = target;
     m->oneway = x->flags & TF_ONE_WAY; memcpy(m->b, body, len);
@@ -240,12 +265,25 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         if (c->async_node) { int n = c->async_node - 1; N[n].busy = 0; c->async_node = 0; call_done(n); }
         break;
     case SB_REF_DONE: {
+        if (len != (int)sizeof(struct sb_ptr_cookie)) break;
         struct sb_ptr_cookie *d = (void *)b;
-        for (int n = 1; n < nn; n++) if (N[n].pid == c->pid && N[n].ptr && N[n].ptr == d->ptr) {
+        for (int n = 1; n < nn; n++) if (N[n].pid == c->pid && N[n].ptr == d->ptr && N[n].cookie == d->cookie) {
             int *pend = d->op == SB_REF_INCREFS ? &N[n].pend_w : &N[n].pend_s;
             if (*pend > 0) (*pend)--;
             settle(n);
             break;
+        }
+        break; }
+    case SB_NODE_FREE: {
+        if (len != (int)sizeof(struct sb_ptr_cookie)) break;
+        struct sb_ptr_cookie *d = (void *)b;
+        for (int n = 1; n < nn; n++) {
+            if (N[n].pid == c->pid && N[n].ptr == d->ptr && N[n].cookie == d->cookie) {
+                if (N[n].calls > 0) call_done(n);
+                else fprintf(stderr, "binderd: unmatched NODE_FREE pid=%d ptr=%llx cookie=%llx\\n",
+                    c->pid, (unsigned long long)d->ptr, (unsigned long long)d->cookie);
+                break;
+            }
         }
         break; }
     case SB_BYE: drop(c); break;
