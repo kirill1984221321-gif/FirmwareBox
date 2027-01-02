@@ -13,6 +13,7 @@ import kotlin.concurrent.thread
 /** Dedicated SurfaceView renderer: no per-frame Compose recomposition or ImageBitmap conversion. */
 internal class GuestDisplayView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     @Volatile private var rendering = false
+    @Volatile private var renderGeneration = 0L
     private var renderThread: Thread? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val destination = Rect()
@@ -26,8 +27,9 @@ internal class GuestDisplayView(context: Context) : SurfaceView(context), Surfac
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (rendering) return
         rendering = true
+        val token = ++renderGeneration
         renderThread = thread(name = "FirmwareBox-SurfaceView", isDaemon = true) {
-            while (rendering) {
+            while (rendering && renderGeneration == token) {
                 var canvas: Canvas? = null
                 try {
                     canvas = holder.lockCanvas()
@@ -45,8 +47,8 @@ internal class GuestDisplayView(context: Context) : SurfaceView(context), Surfac
                             Guest23.drawFrame(canvas, destination, paint)
                         }
                     }
-                } catch (_: IllegalArgumentException) {
-                    // Surface can be recreated while a frame is being posted.
+                } catch (_: Exception) {
+                    // Surface can be recreated or temporarily run out of graphics resources.
                 } finally {
                     val posted = canvas
                     if (posted != null) runCatching { holder.unlockCanvasAndPost(posted) }
@@ -60,6 +62,7 @@ internal class GuestDisplayView(context: Context) : SurfaceView(context), Surfac
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         rendering = false
+        renderGeneration++
         renderThread?.interrupt()
         if (Thread.currentThread() !== renderThread) runCatching { renderThread?.join(500) }
         renderThread = null
