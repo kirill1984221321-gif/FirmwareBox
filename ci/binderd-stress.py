@@ -15,7 +15,7 @@ MAX_FDS = 253
 SB_HELLO, SB_SET_CTX_MGR, SB_SET_MAX_THREADS, SB_TRANSACT, SB_REPLY = 1, 2, 3, 4, 5
 SB_REF_DONE, SB_LOOPER, SB_DEATH, SB_DEAD_DONE = 7, 8, 9, 10
 SB_WAIT, SB_UNWAIT, SB_BYE, SB_ASYNC_DONE, SB_NODE_FREE = 11, 12, 13, 14, 15
-SB_R_OK, SB_R_TRANSACTION, SB_R_REPLY = 64, 66, 67
+SB_R_OK, SB_R_ERROR, SB_R_TRANSACTION, SB_R_REPLY = 64, 65, 66, 67
 SB_R_COMPLETE, SB_R_DEAD_REPLY, SB_R_REF, SB_R_SPAWN, SB_R_DEAD_BINDER, SB_R_CLEAR_DEATH_DONE, SB_R_ACK = 68, 69, 71, 72, 73, 74, 75
 TF_ONE_WAY, TF_ACCEPT_FDS = 1, 16
 BINDER, HANDLE, FD = 0x73622A85, 0x73682A85, 0x66642A85
@@ -80,6 +80,11 @@ def expect(sock, wanted, timeout=TIMEOUT):
         raise AssertionError(f"expected Binder response {wanted}, got {kind}")
     return body, fds
 
+def expect_closed(sock, timeout=TIMEOUT):
+    sock.settimeout(timeout)
+    if sock.recv(1) != b"":
+        raise AssertionError("Binder accepted a command before HELLO")
+
 def drain_ack(sock):
     seen = set()
     refs = []
@@ -124,11 +129,27 @@ def main():
                 time.sleep(0.02)
             assert os.path.exists(path), "binderd socket was not created"
 
+            # Connections cannot issue Binder commands until HELLO identifies
+            # their guest process.
+            pre_hello = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            pre_hello.connect(path)
+            frame(pre_hello, SB_SET_CTX_MGR)
+            expect_closed(pre_hello)
+            pre_hello.close()
+
             a = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             a.connect(path)
             hello(a, 41001)
             frame(a, SB_SET_CTX_MGR)
             expect(a, SB_R_OK)
+
+            # The context manager is unique; a second process must get EBUSY.
+            duplicate_manager = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            duplicate_manager.connect(path)
+            hello(duplicate_manager, 41004)
+            frame(duplicate_manager, SB_SET_CTX_MGR)
+            expect(duplicate_manager, SB_R_ERROR)
+            duplicate_manager.close()
             frame(a, SB_SET_MAX_THREADS, struct.pack("<I", 2))
             frame(a, SB_LOOPER, struct.pack("<I", 1))
             frame(a, SB_WAIT)
