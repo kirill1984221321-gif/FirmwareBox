@@ -65,7 +65,7 @@ static int node_of(int pid, uint32_t h) {
 }
 static void queue(int type, int pid, const void *body, int len) {
     struct msg *m = calloc(1, sizeof *m + (size_t)len), **p = &Q;
-    if (!m) { fprintf(stderr, "binderd: queue allocation failed type=%d pid=%d len=%d\\n", type, pid, len); return; }
+    if (!m) { fprintf(stderr, "binderd: queue allocation failed type=%d pid=%d len=%d\n", type, pid, len); return; }
     m->type = type; m->pid = pid; m->len = len; if (len) memcpy(m->b, body, (size_t)len);
     while (*p) p = &(*p)->next;
     *p = m;
@@ -219,7 +219,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
     if (to && to->depth < 32) { to->in_node[to->depth] = target; to->in[to->depth++] = c; if (put(to, SB_R_TRANSACTION, body, len, fds, nfds) == 0) hold_returned_nodes(pid, SB_R_TRANSACTION, body, len); else shutdown(to->fd, SHUT_RDWR); goto done; }
     struct msg *m = calloc(1, sizeof *m + (size_t)len), **p = &Q;
     if (!m) {
-        fprintf(stderr, "binderd: transaction queue allocation failed pid=%d len=%d\\n", c->pid, len);
+        fprintf(stderr, "binderd: transaction queue allocation failed pid=%d len=%d\n", c->pid, len);
         if (!(x->flags & TF_ONE_WAY)) put(c, SB_R_FAILED_REPLY, 0, 0, 0, 0);
         goto done;
     }
@@ -228,7 +228,7 @@ static void transact(struct conn *c, int reply, char *body, int len, int *fds, i
     for (int i = 0; i < nfds; i++) {
         int copy = fcntl(fds[i], F_DUPFD_CLOEXEC, 0);
         if (copy < 0) {
-            fprintf(stderr, "binderd: cannot duplicate transaction fd pid=%d index=%d: %s\\n", c->pid, i, strerror(errno));
+            fprintf(stderr, "binderd: cannot duplicate transaction fd pid=%d index=%d: %s\n", c->pid, i, strerror(errno));
             for (int j = 0; j < m->nfds; j++) close(m->fds[j]);
             free(m);
             if (!(x->flags & TF_ONE_WAY)) put(c, SB_R_FAILED_REPLY, 0, 0, 0, 0);
@@ -296,7 +296,7 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
     int fds[SB_MAXFDS], nf = h->nfds;
     memcpy(fds, c->fds, (size_t)nf * sizeof(int)); memmove(c->fds, c->fds + nf, (size_t)(c->nfds -= nf) * sizeof(int));
     if (!valid_message(h, len) || (nf && h->type != SB_TRANSACT && h->type != SB_REPLY)) {
-        fprintf(stderr, "binderd: invalid message pid=%d type=%u len=%d nfds=%d\\n", c->pid, h->type, len, nf);
+        fprintf(stderr, "binderd: invalid message pid=%d type=%u len=%d nfds=%d\n", c->pid, h->type, len, nf);
         for (int i = 0; i < nf; i++) close(fds[i]);
         drop(c);
         return;
@@ -359,7 +359,7 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
             if (N[n].pid == c->pid && N[n].ptr == d->ptr && N[n].cookie == d->cookie) {
                 int *refs = d->op ? &N[n].strong : &N[n].weak;
                 if (*refs > 0) { (*refs)--; settle(n); }
-                else fprintf(stderr, "binderd: unmatched NODE_FREE pid=%d ptr=%llx cookie=%llx op=%u\\n",
+                else fprintf(stderr, "binderd: unmatched NODE_FREE pid=%d ptr=%llx cookie=%llx op=%u\n",
                     c->pid, (unsigned long long)d->ptr, (unsigned long long)d->cookie, d->op);
                 break;
             }
@@ -398,7 +398,7 @@ int main(int argc, char **argv) {
             if (c->cap - c->have < 65536) {
                 int next_cap = c->have + 131072;
                 char *next = realloc(c->buf, (size_t)next_cap);
-                if (!next) { fprintf(stderr, "binderd: receive buffer allocation failed\\n"); drop(c); break; }
+                if (!next) { fprintf(stderr, "binderd: receive buffer allocation failed\n"); drop(c); break; }
                 c->buf = next; c->cap = next_cap;
             }
             char ctl[CMSG_SPACE(SB_MAXFDS * sizeof(int))];
@@ -420,7 +420,7 @@ int main(int argc, char **argv) {
                 if (bad_control) break;
             }
             if (bad_control || (m.msg_flags & (MSG_CTRUNC | MSG_TRUNC))) {
-                fprintf(stderr, "binderd: invalid/truncated ancillary data pid=%d\\n", c->pid);
+                fprintf(stderr, "binderd: invalid/truncated ancillary data pid=%d\n", c->pid);
                 drop(c);
                 continue;
             }
@@ -429,19 +429,19 @@ int main(int argc, char **argv) {
             while (c->fd >= 0 && c->have >= (int)sizeof h) {
                 memcpy(&h, c->buf, sizeof h);
                 if ((h.flags & SB_F_MAGIC_MASK) != SB_F_MAGIC || h.len < sizeof h || h.len > (4u << 20)) {
-                    fprintf(stderr, "binderd: bad frame header pid=%d len=%u flags=%08x\\n", c->pid, h.len, h.flags);
+                    fprintf(stderr, "binderd: bad frame header pid=%d len=%u flags=%08x\n", c->pid, h.len, h.flags);
                     drop(c); break;
                 }
                 if (c->have < (int)h.len) {
                     if (c->cap < (int)h.len) {
                         char *next = realloc(c->buf, (size_t)h.len + 65536);
-                        if (!next) { fprintf(stderr, "binderd: frame allocation failed\\n"); drop(c); break; }
+                        if (!next) { fprintf(stderr, "binderd: frame allocation failed\n"); drop(c); break; }
                         c->buf = next; c->cap = (int)h.len + 65536;
                     }
                     break;
                 }
                 char *copy = malloc(h.len);
-                if (!copy) { fprintf(stderr, "binderd: message allocation failed\\n"); drop(c); break; }
+                if (!copy) { fprintf(stderr, "binderd: message allocation failed\n"); drop(c); break; }
                 memcpy(copy, c->buf, h.len);
                 memmove(c->buf, c->buf + h.len, c->have -= h.len);
                 handle(c, &h, copy + sizeof h, h.len - sizeof h); free(copy);
