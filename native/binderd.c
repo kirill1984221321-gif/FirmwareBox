@@ -319,7 +319,15 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         c->looper = state != 2; break;
     }
     case SB_SET_MAX_THREADS: /* The shim carries this for protocol parity. */ break;
-    case SB_DEAD_DONE: /* Death-obituary acknowledgement; no daemon-side state. */ break;
+    case SB_DEAD_DONE: {
+        uint64_t cookie; memcpy(&cookie, b, sizeof cookie);
+        for (struct link **p = &D; *p; p = &(*p)->next) {
+            if ((*p)->pid == c->pid && (*p)->cookie == cookie) {
+                struct link *old = *p; *p = old->next; free(old); break;
+            }
+        }
+        break;
+    }
     case SB_WAIT: c->waiting = 1; break;
     case SB_UNWAIT: c->waiting = 0; break;
     case SB_DEATH: {
@@ -329,8 +337,14 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
             struct link *l = calloc(1, sizeof *l);
             if (!l) { drop(c); break; }
             *l = (struct link){ .next = D, .pid = c->pid, .node = n, .cookie = d->cookie }; D = l;
-        } else if (d->op == 1) { for (struct link **p = &D; *p; p = &(*p)->next) if ((*p)->pid == c->pid && (*p)->cookie == d->cookie) { *p = (*p)->next; break; }
-            put(c, SB_R_CLEAR_DEATH_DONE, &d->cookie, 8, 0, 0); }
+        } else if (d->op == 1) {
+            for (struct link **p = &D; *p; p = &(*p)->next) {
+                if ((*p)->pid == c->pid && (*p)->cookie == d->cookie) {
+                    struct link *old = *p; *p = old->next; free(old); break;
+                }
+            }
+            put(c, SB_R_CLEAR_DEATH_DONE, &d->cookie, 8, 0, 0);
+        }
         break; }
     case SB_REF: {
         struct sb_ref *r = (void *)b;
