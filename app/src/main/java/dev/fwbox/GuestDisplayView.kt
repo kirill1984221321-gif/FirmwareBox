@@ -83,14 +83,6 @@ internal class GuestDisplayView(context: Context) : SurfaceView(context), Surfac
         val y0 = (event.getY(index) - paddingTop).coerceAtLeast(0f)
         val contentWidth = (width - paddingLeft - paddingRight).coerceAtLeast(1)
         val contentHeight = (height - paddingTop - paddingBottom).coerceAtLeast(1)
-        val scale = minOf(contentWidth / 480f, contentHeight / 800f)
-        val renderedWidth = 480f * scale
-        val renderedHeight = 800f * scale
-        val left = (contentWidth - renderedWidth) / 2f
-        val top = (contentHeight - renderedHeight) / 2f
-        return TouchProtocol.Point(
-            ((x0 - left) / scale).toInt().coerceIn(0, 479),
-            ((y0 - top) / scale).toInt().coerceIn(0, 799)
-        )
+        return TouchProtocol.mapPoint(x0, y0, contentWidth, contentHeight, 480, 800)
     }
 }
