@@ -48,7 +48,8 @@ internal class GuestDisplayView(context: Context) : SurfaceView(context), Surfac
                 } catch (_: IllegalArgumentException) {
                     // Surface can be recreated while a frame is being posted.
                 } finally {
-                    if (canvas != null) runCatching { holder.unlockCanvasAndPost(canvas) }
+                    val posted = canvas
+                    if (posted != null) runCatching { holder.unlockCanvasAndPost(posted) }
                 }
                 try { Thread.sleep(16) } catch (_: InterruptedException) { break }
             }
