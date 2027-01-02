@@ -39,10 +39,11 @@ object Guest23 {
                 val root = File(files, "guest23")
                 if (!File(root, ".ready3").exists()) prepare(root)
                 if (!isCurrent(token)) return@thread
-                val engine = File(lib, "libqemu_senses32.so")
-                check(engine.isFile && engine.canExecute()) { "ARM32 SENSES engine is missing or not executable" }
-                val daemonFile = File(lib, "libbinderd32.so")
-                val initFile = File(lib, "libinit32.so")
+                val suffix = if (android.os.Process.is64Bit()) "" else "32"
+                val engine = File(lib, "libqemu_senses$suffix.so")
+                check(engine.isFile && engine.canExecute()) { "ARM$suffix SENSES engine is missing or not executable: $engine" }
+                val daemonFile = File(lib, "libbinderd$suffix.so")
+                val initFile = File(lib, "libinit$suffix.so")
                 check(daemonFile.isFile && initFile.isFile) { "Android 2.3 runtime components are missing" }
 
                 val logs = File(root, "dev/log").apply { mkdirs() }
@@ -153,7 +154,7 @@ object Guest23 {
     private fun killLeftovers() {
         File("/proc").list().orEmpty().mapNotNull { it.toIntOrNull() }.forEach { pid ->
             val exe = runCatching { android.system.Os.readlink("/proc/$pid/exe") }.getOrDefault("")
-            if (listOf("libqemu_senses32", "libinit32", "libbinderd32").any { it in exe })
+            if (listOf("libqemu_senses", "libinit", "libbinderd").any { it in exe })
                 runCatching { android.os.Process.killProcess(pid) }
         }
     }
@@ -276,11 +277,12 @@ object Guest23 {
             runCatching {
                 val root = File(files, "guest23")
                 if (!File(root, ".ready3").exists()) prepare(root)
-                val engine = File(lib, "libqemu_senses32.so")
-                if (!engine.exists()) return@runCatching Vm.add("This needs a 32-bit ARM phone")
+                val suffix = if (android.os.Process.is64Bit()) "" else "32"
+                val engine = File(lib, "libqemu_senses$suffix.so")
+                if (!engine.isFile || !engine.canExecute()) return@runCatching Vm.add("ARM$suffix SENSES engine is missing or not executable")
                 exec(engine, root, 30, "/system/bin/sh", "-c", "echo GUEST-SH-OK; ls /system/bin")
                 val sock = File(files, "binder.sock").path
-                val daemon = ProcessBuilder(File(lib, "libbinderd32.so").path, sock)
+                val daemon = ProcessBuilder(File(lib, "libbinderd$suffix.so").path, sock)
                     .redirectErrorStream(true).redirectOutput(File(root, "binderd.log")).start()
                 var sm: Process? = null
                 try {
