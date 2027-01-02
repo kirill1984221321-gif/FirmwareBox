@@ -25,11 +25,12 @@ class TouchProtocolTest {
 
     @Test fun oneFingerProducesCompleteProtocolAFrame() {
         val result = events(TouchProtocol.encode(listOf(TouchProtocol.Point(12, 34)), 480, 800))
-        assertEquals(4, result.size)
+        assertEquals(5, result.size)
         assertEquals(Triple(3, 0x30, 8), result[0])
         assertEquals(Triple(3, 0x35, 12), result[1])
         assertEquals(Triple(3, 0x36, 34), result[2])
         assertEquals(Triple(0, 2, 0), result[3])
+        assertEquals(Triple(0, 0, 0), result[4])
     }
 
     @Test fun multipleFingersAreSeparatedAndFrameIsTerminated() {
