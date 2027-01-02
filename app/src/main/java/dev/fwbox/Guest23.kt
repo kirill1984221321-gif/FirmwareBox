@@ -10,6 +10,9 @@ import kotlin.concurrent.thread
 
 /** Downloads Google's Android 2.3 emulator image and runs its sh and servicemanager. */
 object Guest23 {
+    const val FRAME_WIDTH = 480
+    const val FRAME_HEIGHT = 800
+    private const val FRAME_BYTES = FRAME_WIDTH * FRAME_HEIGHT * 2
     private const val URL_ = "https://dl.google.com/android/repository/sys-img/android/armeabi-v7a-10_r05.zip"
     private const val SHA1 = "8537616a7add47cce24c60f18bc2429e3dc90ae3"
     private var running = false
@@ -45,7 +48,7 @@ object Guest23 {
                 val logs = File(root, "dev/log").apply { mkdirs() }
                 listOf("main", "system", "events", "radio").forEach { File(logs, it).writeBytes(ByteArray(0)) }
                 val fb = File(root, "dev/graphics/fb0").apply { parentFile!!.mkdirs() }
-                java.io.RandomAccessFile(fb, "rw").use { it.setLength(768000) }
+                java.io.RandomAccessFile(fb, "rw").use { it.setLength(FRAME_BYTES.toLong()) }
                 File(root, "system/lib/egl/egl.cfg").writeText("0 0 android\n")
                 File(root, "data").mkdirs()
                 val tmp = File(root, "tmp").apply { mkdirs() }
@@ -64,6 +67,10 @@ object Guest23 {
                     put("GUEST_BINDER", sock)
                     put("TMPDIR", tmp.path)
                     put("INIT_QUIT_ON_EOF", "1")
+                    put("GUEST_FB_W", FRAME_WIDTH.toString())
+                    put("GUEST_FB_H", FRAME_HEIGHT.toString())
+                    put("GUEST_IN_W", FRAME_WIDTH.toString())
+                    put("GUEST_IN_H", FRAME_HEIGHT.toString())
                 }
                 val p = init.redirectErrorStream(true).redirectOutput(File(root, "init.log")).start()
                 if (!registerProcess(token, p)) { p.destroyForcibly(); return@thread }
@@ -71,12 +78,12 @@ object Guest23 {
                 Vm.add("Android 2.3 is booting; the first start takes several minutes")
 
                 val mapped = java.io.RandomAccessFile(fb, "r").use {
-                    it.channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, 768000)
+                    it.channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, FRAME_BYTES.toLong())
                 }
                 val frames = Array(2) {
-                    android.graphics.Bitmap.createBitmap(480, 800, android.graphics.Bitmap.Config.RGB_565)
+                    android.graphics.Bitmap.createBitmap(FRAME_WIDTH, FRAME_HEIGHT, android.graphics.Bitmap.Config.RGB_565)
                 }
-                val buffers = Array(2) { ByteArray(768000) }
+                val buffers = Array(2) { ByteArray(FRAME_BYTES) }
                 val pixelBuffers = Array(2) { java.nio.ByteBuffer.wrap(buffers[it]) }
                 var current = 0
                 var shown = -1
