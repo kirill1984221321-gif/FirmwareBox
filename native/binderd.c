@@ -109,7 +109,11 @@ static void hold_returned_nodes(int pid, int type, const void *body, int len) {
         if (obj.type != BINDER_TYPE_BINDER && obj.type != BINDER_TYPE_WEAK_BINDER) continue;
         for (int n = 1; n < nn; n++) {
             if (N[n].pid == pid && N[n].ptr == obj.binder && N[n].cookie == obj.cookie) {
-                if (N[n].calls < 0x3fffffff) N[n].calls++;
+                /* Match binder_transaction_buffer_release(): transaction buffers
+                 * own a local strong/weak reference until the guest frees them. */
+                if (obj.type == BINDER_TYPE_BINDER) {
+                    if (N[n].strong < 0x3fffffff) N[n].strong++;
+                } else if (N[n].weak < 0x3fffffff) N[n].weak++;
                 break;
             }
         }
@@ -279,9 +283,10 @@ static void handle(struct conn *c, struct sb_hdr *h, char *b, int len) {
         struct sb_ptr_cookie *d = (void *)b;
         for (int n = 1; n < nn; n++) {
             if (N[n].pid == c->pid && N[n].ptr == d->ptr && N[n].cookie == d->cookie) {
-                if (N[n].calls > 0) call_done(n);
-                else fprintf(stderr, "binderd: unmatched NODE_FREE pid=%d ptr=%llx cookie=%llx\\n",
-                    c->pid, (unsigned long long)d->ptr, (unsigned long long)d->cookie);
+                int *refs = d->op ? &N[n].strong : &N[n].weak;
+                if (*refs > 0) { (*refs)--; settle(n); }
+                else fprintf(stderr, "binderd: unmatched NODE_FREE pid=%d ptr=%llx cookie=%llx op=%u\\n",
+                    c->pid, (unsigned long long)d->ptr, (unsigned long long)d->cookie, d->op);
                 break;
             }
         }
