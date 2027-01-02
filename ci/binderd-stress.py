@@ -82,6 +82,7 @@ def expect(sock, wanted, timeout=TIMEOUT):
 
 def drain_ack(sock):
     seen = set()
+    refs = []
     deadline = time.monotonic() + TIMEOUT
     while not {SB_R_ACK, SB_R_COMPLETE}.issubset(seen):
         remaining = deadline - time.monotonic()
@@ -90,8 +91,10 @@ def drain_ack(sock):
         kind, body, fds = recv_frame(sock, remaining)
         for fd in fds:
             os.close(fd)
+        if kind == SB_R_REF:
+            refs.append(body)
         seen.add(kind)
-    return seen
+    return refs
 
 def hello(sock, virtual_pid):
     frame(sock, SB_HELLO, struct.pack("<IIII", virtual_pid, os.getuid(), os.getgid(), 1))
@@ -135,24 +138,34 @@ def main():
 
             # Send an FD and a local Binder object in one parcel. The receiver must
             # get a valid descriptor and a translated handle for the nested call.
-            read_fd, write_fd = os.pipe()
-            os.write(write_fd, b"F")
-            os.close(write_fd)
-            data = OBJ.pack(FD, 0, 0, 0) + OBJ.pack(BINDER, 0, 0x12345000, 0xABCDEF00)
-            body = transaction(0, 100, TF_ACCEPT_FDS, data, struct.pack("<QQ", 0, 16))
-            frame(b, SB_TRANSACT, body, [read_fd])
-            os.close(read_fd)
-            drain_ack(b)
+            read_fds = []
+            data_parts = []
+            for i in range(9):
+                read_fd, write_fd = os.pipe()
+                os.write(write_fd, bytes([65 + i]))
+                os.close(write_fd)
+                read_fds.append(read_fd)
+                data_parts.append(OBJ.pack(FD, 0, 0, 0))
+            data = b"".join(data_parts) + OBJ.pack(BINDER, 0, 0x12345000, 0xABCDEF00)
+            offsets = struct.pack("<10Q", *[i * 16 for i in range(10)])
+            body = transaction(0, 100, TF_ACCEPT_FDS, data, offsets)
+            frame(b, SB_TRANSACT, body, read_fds)
+            for fd in read_fds:
+                os.close(fd)
+            refs = drain_ack(b)
+            for ref_body in refs:
+                frame(b, SB_REF_DONE, ref_body)
 
-            _, received = expect(a, SB_R_TRANSACTION)
-            assert len(received) == 1, f"expected one passed FD, got {len(received)}"
-            assert os.read(received[0], 1) == b"F", "passed FD did not preserve the pipe"
-            os.close(received[0])
+            response_body, received = expect(a, SB_R_TRANSACTION)
+            assert len(received) == 9, f"expected nine passed FDs, got {len(received)}"
+            for i, fd in enumerate(received):
+                assert os.read(fd, 1) == bytes([65 + i]), f"passed FD {i} lost its pipe data"
+                os.close(fd)
 
-            txn = TXN.unpack_from(_)
+            txn = TXN.unpack_from(response_body)
             data_size, offsets_size = txn[8], txn[9]
-            payload = _[TXN.size:TXN.size + data_size]
-            binder = OBJ.unpack_from(payload, 16)
+            payload = response_body[TXN.size:TXN.size + data_size]
+            binder = OBJ.unpack_from(payload, 9 * 16)
             assert binder[0] == HANDLE and binder[2] > 0, f"Binder object was not translated to a handle: {binder}"
             handle = binder[2]
             death_cookie = 0xDEADBEEF12345678
@@ -215,6 +228,14 @@ def main():
             assert not fds and struct.unpack("<Q", death)[0] == death_cookie
             frame(a, SB_DEAD_DONE, struct.pack("<Q", death_cookie))
 
+            # Invalid message types must be rejected without taking down the daemon.
+            bad = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            bad.connect(path)
+            bad.sendall(HEADER.pack(16, 0x7FFF, 0, os.getpid(), MAGIC))
+            bad.close()
+            time.sleep(0.05)
+            assert proc.poll() is None, "malformed client frame killed binderd"
+
             # Repeated client lifecycle / FD cleanup.
             baseline = len(os.listdir(f"/proc/{proc.pid}/fd"))
             for i in range(120):
@@ -227,7 +248,7 @@ def main():
             after = len(os.listdir(f"/proc/{proc.pid}/fd"))
             assert after <= baseline + 1, f"daemon FD leak: before={baseline}, after={after}"
             assert proc.poll() is None, "binderd exited during stress test"
-            print(f"BINDER_STRESS_OK fd_baseline={baseline} fd_after={after} fd_transfers=33 client_cycles=120")
+            print(f"BINDER_STRESS_OK fd_baseline={baseline} fd_after={after} fd_transfers=41 client_cycles=120")
         finally:
             for client in (a, b):
                 if client:
