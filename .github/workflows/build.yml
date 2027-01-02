@@ -63,6 +63,8 @@ jobs:
         with: { name: ae32, path: app/src/main }
       - run: |
           git clone -q --depth 1 https://github.com/Istratii-tech/SENSES.git /tmp/senses
+          git -C /tmp/senses fetch -q --depth 1 origin 0ec68b7a6733e01174f9a768a0c2410a0871fd67
+          git -C /tmp/senses checkout -q FETCH_HEAD
           $(ls -d $ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin)/clang --target=armv7a-linux-androideabi26 -O2 -Wall -I /tmp/senses/qemu/src native/binderd.c -o app/src/main/jniLibs/armeabi-v7a/libbinderd32.so
           $(ls -d $ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin)/clang --target=armv7a-linux-androideabi26 -O2 -Wall native/init.c -o app/src/main/jniLibs/armeabi-v7a/libinit32.so
       - uses: actions/setup-java@v4
