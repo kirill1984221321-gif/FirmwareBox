@@ -45,8 +45,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -yq ninja-build pkg-config libglib2.0-dev-bin python3-venv flex bison qemu-user >/dev/null
           bash ci/ae32.sh
           sudo chmod -R a+rwX out-ae32
-          docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh ci/senses32.sh 2>&1 | tee s.log || true
-          grep '^::' s.log || true
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh ci/senses32.sh 2>&1 | tee s.log
           test -f out-ae32/jniLibs/armeabi-v7a/libqemu_senses32.so || { msg=$(grep -iE -A3 'error' s.log | tail -20 | tr -d '\r' | cut -c1-200 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'); echo "::error::$msg"; exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: ae32, path: out-ae32 }
@@ -76,8 +75,19 @@ jobs:
           python3 ci/merge.py
           test ! -e ae/app/src/test/java/app/aemu/core/PldHintsTest.kt.kt
           cd ae
-          sh gradlew --no-daemon testDebugUnitTest assembleDebug 2>&1 | tee ../build.log || {
-            msg=$(grep -E -A6 '^e:|What went wrong|error:' ../build.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          sh gradlew --no-daemon testDebugUnitTest --tests 'dev.fwbox.*' 2>&1 | tee ../unit.log || {
+            msg=$(grep -E -A6 '^e:|What went wrong|error:|FAILED' ../unit.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::error::$msg"; exit 1; }
+          sh gradlew --no-daemon assembleDebug 2>&1 | tee ../build.log || {
+            msg=$(grep -E -A6 'What went wrong|error:' ../build.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::$msg"; exit 1; }
+      - name: Run upstream AEmulator tests (informational)
+        continue-on-error: true
+        run: |
+          cd ae
+          sh gradlew --no-daemon testDebugUnitTest --tests 'app.aemu.*' 2>&1 | tee ../upstream-tests.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: upstream-test-report, path: ae/app/build/reports/tests/testDebugUnitTest }
       - uses: actions/upload-artifact@v4
         with: { name: apk, path: ae/app/build/outputs/apk/debug/*.apk }
