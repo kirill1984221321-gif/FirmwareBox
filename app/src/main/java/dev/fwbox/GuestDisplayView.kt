@@ -38,9 +38,9 @@ internal class GuestDisplayView(context: Context) : SurfaceView(context), Surfac
                         val w = width
                         val h = height
                         if (w > 0 && h > 0) {
-                            val scale = minOf(w / 480f, h / 800f)
-                            val dw = (480 * scale).toInt()
-                            val dh = (800 * scale).toInt()
+                            val scale = minOf(w / Guest23.FRAME_WIDTH.toFloat(), h / Guest23.FRAME_HEIGHT.toFloat())
+                            val dw = (Guest23.FRAME_WIDTH * scale).toInt()
+                            val dh = (Guest23.FRAME_HEIGHT * scale).toInt()
                             val left = (w - dw) / 2
                             val top = (h - dh) / 2
                             destination.set(left, top, left + dw, top + dh)
@@ -79,7 +79,7 @@ internal class GuestDisplayView(context: Context) : SurfaceView(context), Surfac
             }
             else -> for (i in 0 until pointerLimit) points += point(event, i)
         }
-        Guest23.touch(points, 480, 800)
+        Guest23.touch(points, Guest23.FRAME_WIDTH, Guest23.FRAME_HEIGHT)
         return true
     }
 
@@ -88,6 +88,6 @@ internal class GuestDisplayView(context: Context) : SurfaceView(context), Surfac
         val y0 = (event.getY(index) - paddingTop).coerceAtLeast(0f)
         val contentWidth = (width - paddingLeft - paddingRight).coerceAtLeast(1)
         val contentHeight = (height - paddingTop - paddingBottom).coerceAtLeast(1)
-        return TouchProtocol.mapPoint(x0, y0, contentWidth, contentHeight, 480, 800, event.getPointerId(index))
+        return TouchProtocol.mapPoint(x0, y0, contentWidth, contentHeight, Guest23.FRAME_WIDTH, Guest23.FRAME_HEIGHT, event.getPointerId(index))
     }
 }
